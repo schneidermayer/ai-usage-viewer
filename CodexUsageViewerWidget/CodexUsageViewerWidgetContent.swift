@@ -88,7 +88,7 @@ struct CodexUsageViewerWidgetContent: View {
             .padding(.top, 4)
 
             WidgetResourceRow(items: account.widgetResources(at: referenceDate, short: isSmall),
-                              sizes: isSmall ? [10, 9, 8, 7, 6, 5] : [11, 10, 9, 8, 7], centered: isSmall)
+                              sizes: isSmall ? (narrowColumns ? [8, 7, 6, 5] : [10, 9, 8, 7, 6, 5]) : [11, 10, 9, 8, 7], centered: isSmall)
             .frame(height: resourcesHeight)
             .padding(.top, 3)
         }
