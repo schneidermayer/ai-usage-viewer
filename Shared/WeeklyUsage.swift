@@ -126,7 +126,7 @@ enum WeeklyWidgetTimeline {
             tick = tick.addingTimeInterval(5 * 60)
         }
         let timestamps = snapshot.accounts.compactMap(\.updatedAt)
-            + [snapshot.localCodexCheckedAt, snapshot.localClaudeCheckedAt].compactMap { $0 }
+            + [snapshot.localCodexCheckedAt, snapshot.localClaudeCheckedAt, snapshot.localGeminiCheckedAt].compactMap { $0 }
         for timestamp in timestamps {
             let staleAt = timestamp.addingTimeInterval(CodexUsageViewerConstants.staleInterval + 1)
             if staleAt > now && staleAt < reloadAt { dates.append(staleAt) }
@@ -150,25 +150,30 @@ struct WidgetResource: Hashable {
 }
 
 extension AccountSnapshot {
-    /// Codex: credits and resets. Claude: Fable limit, regular resets, and Fable resets.
+    /// Codex: credits and resets. Claude: Fable limit, regular resets, and Fable resets. Gemini: AI credits.
     func widgetResources(at date: Date, short: Bool) -> [WidgetResource] {
         func item(_ symbol: String, _ value: AccountResourceValue, _ label: String, trailing: Bool) -> WidgetResource {
             WidgetResource(symbol: symbol, text: value.widgetText(short: short), label: "\(label): \(value.accessibilityText)", trailing: trailing)
         }
-        let resets = item("arrow.counterclockwise", resetsValue(at: date), "Available usage resets", trailing: true)
-        if provider == .codex {
+        switch provider {
+        case .codex:
+            let resets = item("arrow.counterclockwise", resetsValue(at: date), "Available usage resets", trailing: true)
             return [item("c.circle", creditsValue(at: date), "Available credits", trailing: false), resets]
+        case .claude:
+            let resets = item("arrow.counterclockwise", resetsValue(at: date), "Available usage resets", trailing: true)
+            var items: [WidgetResource] = []
+            if let fable = fableWindow {
+                let remaining = usage(for: fable, at: date).window?.remainingPercent
+                items.append(WidgetResource(symbol: "sparkles", text: remaining.map { "\($0)%" } ?? "—",
+                                            label: "Fable limit: \(remaining.map { "\($0) percent remaining" } ?? "unknown")", trailing: false))
+            }
+            if hasEarnedResets {
+                items += [resets, item("sparkle", resetsValue(fable: true, at: date), "Available Fable resets", trailing: true)]
+            }
+            return items
+        case .gemini:
+            return [item("c.circle", creditsValue(at: date), "Available AI credits", trailing: false)]
         }
-        var items: [WidgetResource] = []
-        if let fable = fableWindow {
-            let remaining = usage(for: fable, at: date).window?.remainingPercent
-            items.append(WidgetResource(symbol: "sparkles", text: remaining.map { "\($0)%" } ?? "—",
-                                        label: "Fable limit: \(remaining.map { "\($0) percent remaining" } ?? "unknown")", trailing: false))
-        }
-        if hasEarnedResets {
-            items += [resets, item("sparkle", resetsValue(fable: true, at: date), "Available Fable resets", trailing: true)]
-        }
-        return items
     }
 }
 

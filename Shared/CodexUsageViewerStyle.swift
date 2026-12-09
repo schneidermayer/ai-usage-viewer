@@ -184,12 +184,25 @@ struct CodexUsageViewerProviderMark: Shape {
     var provider: AccountProvider
 
     func path(in rect: CGRect) -> Path {
-        let source = provider == .claude ? Self.claude : Self.openAI
+        let source: Path = switch provider {
+        case .claude: Self.claude
+        case .codex: Self.openAI
+        case .gemini: Self.gemini
+        }
         let bounds = source.boundingRect
         let scale = min(rect.width / bounds.width, rect.height / bounds.height)
         return source.applying(CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
                                                 tx: rect.midX - bounds.midX * scale,
                                                 ty: rect.midY - bounds.midY * scale))
+    }
+
+    private static let gemini = Path { path in
+        path.move(to: CGPoint(x: 12, y: 0))
+        path.addCurve(to: CGPoint(x: 0, y: 12), control1: CGPoint(x: 12, y: 6.6274), control2: CGPoint(x: 6.6274, y: 12))
+        path.addCurve(to: CGPoint(x: 12, y: 24), control1: CGPoint(x: 6.6274, y: 12), control2: CGPoint(x: 12, y: 17.3726))
+        path.addCurve(to: CGPoint(x: 24, y: 12), control1: CGPoint(x: 12, y: 17.3726), control2: CGPoint(x: 17.3726, y: 12))
+        path.addCurve(to: CGPoint(x: 12, y: 0), control1: CGPoint(x: 17.3726, y: 12), control2: CGPoint(x: 12, y: 6.6274))
+        path.closeSubpath()
     }
 
     private static let claude = Path { path in

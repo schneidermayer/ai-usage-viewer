@@ -8,6 +8,7 @@ struct CodexUsageViewerSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var executablePath = ""
     @State private var claudeExecutablePath = ""
+    @State private var geminiExecutablePath = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 23) {
@@ -17,7 +18,7 @@ struct CodexUsageViewerSettingsView: View {
                     Text("Settings")
                         .font(.system(size: 22, weight: .semibold))
                         .tracking(-0.65)
-                    Text("Claude and Codex Usage Viewer · Version \(CodexUsageViewerVersion.display)")
+                    Text("AI Usage Viewer · Version \(CodexUsageViewerVersion.display)")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -30,6 +31,8 @@ struct CodexUsageViewerSettingsView: View {
                 connection(provider: .claude, path: $claudeExecutablePath, available: store.availableClaude)
                 Divider()
                 connection(provider: .codex, path: $executablePath, available: store.availableCodex)
+                Divider()
+                connection(provider: .gemini, path: $geminiExecutablePath, available: store.availableGemini)
             }
             .padding(18)
             .background(.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 16))
@@ -68,6 +71,7 @@ struct CodexUsageViewerSettingsView: View {
                 Button("Done") {
                     if executablePath != store.codexPath { store.codexPath = executablePath }
                     if claudeExecutablePath != store.claudePath { store.claudePath = claudeExecutablePath }
+                    if geminiExecutablePath != store.geminiPath { store.geminiPath = geminiExecutablePath }
                     dismiss()
                 }
                 .buttonStyle(.glass)
@@ -80,6 +84,7 @@ struct CodexUsageViewerSettingsView: View {
         .onAppear {
             executablePath = store.codexPath
             claudeExecutablePath = store.claudePath
+            geminiExecutablePath = store.geminiPath
         }
         .onExitCommand { dismiss() }
     }
@@ -108,10 +113,10 @@ struct CodexUsageViewerSettingsView: View {
                     .foregroundStyle(available ? CodexUsageViewerPalette.mint : .orange)
             }
             HStack {
-                TextField("Automatic detection", text: path)
+                TextField(provider == .gemini ? "Automatic detection (agy)" : "Automatic detection", text: path)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("\(provider.displayName) executable path")
-                    .accessibilityIdentifier(provider == .codex ? "codexusageviewer.settings.executable" : "codexusageviewer.settings.claudeExecutable")
+                    .accessibilityIdentifier(executableIdentifier(for: provider))
                     .onSubmit { applyPath(path.wrappedValue, provider: provider) }
                 Button("Choose…") { chooseExecutable(provider: provider) }
             }
@@ -123,7 +128,7 @@ struct CodexUsageViewerSettingsView: View {
                 .buttonStyle(.link)
                 .font(.system(size: 11))
                 Spacer()
-                if path.wrappedValue != (provider == .codex ? store.codexPath : store.claudePath) {
+                if path.wrappedValue != storedPath(for: provider) {
                     Button("Apply") { applyPath(path.wrappedValue, provider: provider) }
                         .buttonStyle(.glass)
                 }
@@ -131,9 +136,28 @@ struct CodexUsageViewerSettingsView: View {
         }
     }
 
+    private func executableIdentifier(for provider: AccountProvider) -> String {
+        switch provider {
+        case .codex: return "codexusageviewer.settings.executable"
+        case .claude: return "codexusageviewer.settings.claudeExecutable"
+        case .gemini: return "codexusageviewer.settings.geminiExecutable"
+        }
+    }
+
+    private func storedPath(for provider: AccountProvider) -> String {
+        switch provider {
+        case .codex: return store.codexPath
+        case .claude: return store.claudePath
+        case .gemini: return store.geminiPath
+        }
+    }
+
     private func applyPath(_ path: String, provider: AccountProvider) {
-        if provider == .codex { store.codexPath = path }
-        else { store.claudePath = path }
+        switch provider {
+        case .codex: store.codexPath = path
+        case .claude: store.claudePath = path
+        case .gemini: store.geminiPath = path
+        }
     }
 
     private func chooseExecutable(provider: AccountProvider) {
@@ -145,8 +169,11 @@ struct CodexUsageViewerSettingsView: View {
         panel.showsHiddenFiles = true
         panel.prompt = "Choose"
         if panel.runModal() == .OK, let url = panel.url {
-            if provider == .codex { executablePath = url.path }
-            else { claudeExecutablePath = url.path }
+            switch provider {
+            case .codex: executablePath = url.path
+            case .claude: claudeExecutablePath = url.path
+            case .gemini: geminiExecutablePath = url.path
+            }
             applyPath(url.path, provider: provider)
         }
     }

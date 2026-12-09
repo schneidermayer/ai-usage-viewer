@@ -72,8 +72,8 @@ struct RenderWidgets {
         single-window accounts, disconnected/stale accounts, missing reset times, long names,
         local-account icons, subscription tiers/fallbacks, zero/unknown/unlimited/expired resources,
         hidden Claude purchased balances (including zero, unavailable, and stale values),
-        Fable limits and Fable/regular earned resets,
-        and one, two, or three accounts mixing Claude and Codex.
+        Fable limits and Fable/regular earned resets, Gemini AI credits,
+        and one, two, or three accounts mixing Claude, Codex, and Gemini.
         """
         try readme.write(to: output.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
         print("Rendered \(fixtures.count * families.count * 2) content snapshots in \(output.path)")
@@ -281,8 +281,38 @@ struct RenderWidgets {
                 hasCredits: true, unlimited: false, balance: ["7100", "71000", "999999"][index])
             compactResources.accounts[index].resetCredits = RateLimitResetCredits(availableCount: [3, 12, 999][index])
         }
+        var singleGemini = connected
+        singleGemini.accounts = [connected.accounts[2]]
+        var threeGemini = connected
+        for index in threeGemini.accounts.indices {
+            threeGemini.accounts[index].provider = .gemini
+            threeGemini.accounts[index].plan = ["Google AI Pro", "Google AI Ultra", "Gemini Enterprise"][index]
+            threeGemini.accounts[index].buckets = [
+                UsageBucket(
+                    limitId: "gemini",
+                    limitName: "Gemini",
+                    primary: QuotaWindow(usedPercent: [18, 12, 4][index], windowDurationMins: 300, resetsAt: Int(now.timeIntervalSince1970) + [7_200, 12_600, 15_000][index]),
+                    secondary: QuotaWindow(usedPercent: [35, 8, 22][index], windowDurationMins: 10_080, resetsAt: Int(now.timeIntervalSince1970) + [259_200, 525_600, 432_000][index]),
+                    credits: CreditBalance(hasCredits: index != 2, unlimited: false, balance: ["18", "42", "0"][index])
+                )
+            ]
+            threeGemini.accounts[index].resetCredits = nil
+            threeGemini.accounts[index].fableResetCredits = nil
+        }
+        var geminiLocalMatch = connected
+        geminiLocalMatch.localCodexEmail = geminiLocalMatch.accounts[0].email
+        geminiLocalMatch.localCodexCheckedAt = now
+        geminiLocalMatch.localClaudeEmail = geminiLocalMatch.accounts[1].email
+        geminiLocalMatch.localClaudeCheckedAt = now
+        geminiLocalMatch.localGeminiEmail = geminiLocalMatch.accounts[2].email
+        geminiLocalMatch.localGeminiCheckedAt = now
+
         return [
             ("connected", connected),
+            ("one-codex", oneCodex),
+            ("one-gemini", singleGemini),
+            ("three-gemini", threeGemini),
+            ("gemini-local-match", geminiLocalMatch),
             ("one-codex", oneCodex),
             ("session-only", sessionOnly),
             ("independent-resets", independentResets),

@@ -78,17 +78,19 @@ struct ConnectionSheet: View {
                 .accessibilityIdentifier("codexusageviewer.connection.chromeProfile")
             }
 
-            if provider == .claude, store.login?.authURL != nil {
+            if (provider == .claude || provider == .gemini), store.login?.authURL != nil {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("If Claude shows an authentication code, paste it here.")
+                    Text(provider == .gemini
+                         ? "Paste the authorization code or callback URL from Google here."
+                         : "If Claude shows an authentication code, paste it here.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
-                        SecureField("Authentication code", text: $authenticationCode)
+                        SecureField(provider == .gemini ? "Authorization code or URL" : "Authentication code", text: $authenticationCode)
                             .textFieldStyle(.roundedBorder)
                             .privacySensitive()
-                            .accessibilityLabel("Claude authentication code")
+                            .accessibilityLabel("\(provider.displayName) authentication code")
                             .accessibilityIdentifier("codexusageviewer.connection.authenticationCode")
                             .disabled(store.login?.isWaiting != true || store.login?.isSubmittingCode == true)
                             .onSubmit { submitCode() }
@@ -102,7 +104,7 @@ struct ConnectionSheet: View {
                         }
                         .buttonStyle(.glass)
                         .disabled(!canSubmitCode)
-                        .accessibilityLabel("Submit Claude authentication code")
+                        .accessibilityLabel("Submit \(provider.displayName) authentication code")
                         .accessibilityIdentifier("codexusageviewer.connection.submitCode")
                     }
                     .controlSize(.large)

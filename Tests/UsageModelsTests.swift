@@ -283,5 +283,21 @@ final class UsageModelsTests: XCTestCase {
         snapshot.localClaudeCheckedAt = now
         snapshot.accounts[1].state = .needsSignIn
         XCTAssertFalse(snapshot.isLocalAccount(snapshot.accounts[1], at: now))
+        var gemini = resourceAccount(credits: CreditBalance(hasCredits: true, unlimited: false, balance: "42"))
+        gemini.provider = .gemini
+        gemini.plan = "Google AI Ultra"
+        gemini.buckets[0].limitId = "gemini"
+        XCTAssertEqual(gemini.subscriptionDisplayName, "Ultra")
+        gemini.plan = "Google AI Pro"
+        XCTAssertEqual(gemini.subscriptionDisplayName, "Pro")
+        gemini.plan = "Gemini Enterprise"
+        XCTAssertEqual(gemini.subscriptionDisplayName, "Enterprise")
+        gemini.plan = "Custom Tier"
+        XCTAssertEqual(gemini.subscriptionDisplayName, "Custom Tier")
+        XCTAssertFalse(gemini.hasEarnedResets)
+        XCTAssertEqual(gemini.creditsValue(at: resourceNow), .amount("42"))
+        XCTAssertEqual(gemini.widgetResources(at: resourceNow, short: false).map(\.text), ["42"])
+        let previewProviders = UsageSnapshot.preview.accounts.map(\.provider)
+        XCTAssertEqual(previewProviders, [.codex, .claude, .gemini])
     }
 }

@@ -41,7 +41,7 @@ struct CodexUsageViewerWidgetContent: View {
         .padding(.bottom, isSmall ? 8 : 10)
         .fontDesign(.rounded)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Claude and Codex usage remaining and time until reset")
+        .accessibilityLabel("AI usage remaining and time until reset")
     }
 
     private func accountColumn(_ account: AccountSnapshot, height: CGFloat) -> some View {

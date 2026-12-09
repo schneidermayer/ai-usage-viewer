@@ -42,12 +42,12 @@ final class GitHubUpdateChecker: ObservableObject {
         }
 
         var request = URLRequest(
-            url: URL(string: "https://api.github.com/repos/schneidermayer/claude-and-codex-usage-viewer/releases/latest")!,
+            url: URL(string: "https://api.github.com/repos/schneidermayer/ai-usage-viewer/releases/latest")!,
             cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-        request.setValue("Claude-and-Codex-Usage-Viewer", forHTTPHeaderField: "User-Agent")
+        request.setValue("AI-Usage-Viewer", forHTTPHeaderField: "User-Agent")
 
         do {
             let (data, response) = try await transport(request)
@@ -74,7 +74,7 @@ final class GitHubUpdateChecker: ObservableObject {
             }
             if version > installed {
                 // Build the link from the validated tag, never from a response-supplied URL.
-                let url = URL(string: "https://github.com/schneidermayer/claude-and-codex-usage-viewer/releases/tag/\(latest.tagName)")!
+                let url = URL(string: "https://github.com/schneidermayer/ai-usage-viewer/releases/tag/\(latest.tagName)")!
                 state = .available(Release(version: version.label, url: url))
             } else {
                 state = .upToDate

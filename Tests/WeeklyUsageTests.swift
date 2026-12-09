@@ -201,4 +201,11 @@ final class WeeklyUsageTests: XCTestCase {
         value.buckets[0].credits = nil
         XCTAssertTrue(value.widgetResources(at: now, short: true).isEmpty)
     }
+
+    func testTimelineIncludesLocalGeminiCheckedAtStaleBoundary() {
+        var snapshot = UsageSnapshot.preview
+        snapshot.localGeminiCheckedAt = now
+        let dates = WeeklyWidgetTimeline.dates(snapshot: snapshot, now: now, reloadAt: now.addingTimeInterval(900))
+        XCTAssertTrue(dates.contains(now.addingTimeInterval(CodexUsageViewerConstants.staleInterval + 1)))
+    }
 }

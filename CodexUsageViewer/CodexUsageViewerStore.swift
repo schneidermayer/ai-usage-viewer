@@ -28,6 +28,10 @@ struct CodexUsageViewerStoreDependencies {
     var makeClaudeConnection: (String, URL) -> any CodexAccountConnection = { ClaudeConnection(accountID: $0, executableURL: $1) }
     var claudeCredentialExists: (String) -> Bool = { ClaudeConnection.credentialExists(accountID: $0) }
     var readLocalClaudeIdentity: (URL) async throws -> CodexIdentity? = { _ in nil }
+    var locateGeminiExecutable: (String?) -> URL? = { GeminiConnection.locateExecutable(override: $0) }
+    var makeGeminiConnection: (String, URL) -> any CodexAccountConnection = { GeminiConnection(accountID: $0, executableURL: $1) }
+    var geminiCredentialExists: (String) -> Bool = { GeminiConnection.credentialExists(accountID: $0) }
+    var readLocalGeminiIdentity: (URL) async throws -> CodexIdentity? = { _ in nil }
     var removeCredentials: (String, AccountProvider) async throws -> Void = { _, _ in }
 
     static var live: Self {
@@ -43,11 +47,15 @@ struct CodexUsageViewerStoreDependencies {
              }, discoverChromeProfiles: ChromeProfile.discover, now: Date.init,
              readLocalIdentity: { try await CodexConnection.readLocalIdentity(executableURL: $0) },
              readLocalClaudeIdentity: { try await ClaudeConnection.readLocalIdentity(executableURL: $0) },
+             readLocalGeminiIdentity: { try await GeminiConnection.readLocalIdentity(executableURL: $0) },
              removeCredentials: { id, provider in
                  // stop() terminates workers and escalates after one second. Let them exit before deleting sign-ins.
                  try await Task.sleep(for: .milliseconds(1_200))
-                 if provider == .codex { try CodexConnection.removeCredentials(accountID: id) }
-                 else { try ClaudeConnection.removeCredentials(accountID: id) }
+                 switch provider {
+                 case .codex: try CodexConnection.removeCredentials(accountID: id)
+                 case .claude: try ClaudeConnection.removeCredentials(accountID: id)
+                 case .gemini: try GeminiConnection.removeCredentials(accountID: id)
+                 }
              })
     }
 }
@@ -68,6 +76,9 @@ final class CodexUsageViewerStore: ObservableObject {
     @Published private(set) var localClaudeEmail: String?
     @Published private(set) var localClaudeStatus: String?
     @Published private(set) var localClaudeCheckedAt: Date?
+    @Published private(set) var localGeminiEmail: String?
+    @Published private(set) var localGeminiStatus: String?
+    @Published private(set) var localGeminiCheckedAt: Date?
     @Published var codexPath: String {
         didSet {
             guard !applyingBackgroundState else { return }
@@ -102,8 +113,26 @@ final class CodexUsageViewerStore: ObservableObject {
             localClaudeLookupID = UUID()
         }
     }
+    @Published var geminiPath: String {
+        didSet {
+            guard !applyingBackgroundState else { return }
+            preferences.set(geminiPath, forKey: "geminiExecutable")
+            if background != nil {
+                let path = geminiPath
+                Task { await sendToBackground(.setGeminiExecutable(path: path)) }
+                return
+            }
+            stopConnections(provider: .gemini)
+            availableGemini = dependencies.locateGeminiExecutable(geminiPath) != nil
+            localGeminiEmail = nil
+            localGeminiCheckedAt = nil
+            localGeminiStatus = "Refresh to check the local Gemini account."
+            localGeminiLookupID = UUID()
+        }
+    }
     @Published private(set) var availableCodex: Bool
     @Published private(set) var availableClaude: Bool
+    @Published private(set) var availableGemini: Bool
     @Published private(set) var chromeProfiles: [ChromeProfile]
     @Published private(set) var busyAccountIDs: Set<String> = []
     var openDashboardAction: (() -> Void)?
@@ -127,6 +156,7 @@ final class CodexUsageViewerStore: ObservableObject {
     private var profileSelections: [String: String]
     private var localLookupID = UUID()
     private var localClaudeLookupID = UUID()
+    private var localGeminiLookupID = UUID()
 
     func isLocalAccount(_ account: AccountSnapshot) -> Bool {
         guard !isDemo else { return false }
@@ -135,11 +165,17 @@ final class CodexUsageViewerStore: ObservableObject {
         snapshot.localCodexCheckedAt = localCodexCheckedAt
         snapshot.localClaudeEmail = localClaudeEmail
         snapshot.localClaudeCheckedAt = localClaudeCheckedAt
+        snapshot.localGeminiEmail = localGeminiEmail
+        snapshot.localGeminiCheckedAt = localGeminiCheckedAt
         return snapshot.isLocalAccount(account, at: dependencies.now())
     }
 
     func localStatus(for provider: AccountProvider) -> String? {
-        provider == .codex ? localCodexStatus : localClaudeStatus
+        switch provider {
+        case .codex: return localCodexStatus
+        case .claude: return localClaudeStatus
+        case .gemini: return localGeminiStatus
+        }
     }
 
     var selectedChromeProfileID: String {
@@ -201,13 +237,18 @@ final class CodexUsageViewerStore: ObservableObject {
         let claudeExecutable = preferences.string(forKey: "claudeExecutable") ?? ""
         claudePath = claudeExecutable
         availableClaude = dependencies.locateClaudeExecutable(claudeExecutable) != nil
+        let geminiExecutable = preferences.string(forKey: "geminiExecutable") ?? ""
+        geminiPath = geminiExecutable
+        availableGemini = dependencies.locateGeminiExecutable(geminiExecutable) != nil
         let cachedSnapshot = SharedSnapshotStore.normalized(dependencies.loadSnapshot())
         var cached = cachedSnapshot.accounts
         // Check app-owned credential existence, without reading tokens.
         for index in cached.indices where cached[index].state == .disconnected {
-            let exists = cached[index].provider == .codex
-                ? dependencies.credentialExists(cached[index].id)
-                : dependencies.claudeCredentialExists(cached[index].id)
+            let exists: Bool = switch cached[index].provider {
+            case .codex: dependencies.credentialExists(cached[index].id)
+            case .claude: dependencies.claudeCredentialExists(cached[index].id)
+            case .gemini: dependencies.geminiCredentialExists(cached[index].id)
+            }
             if exists {
                 cached[index].state = .needsSignIn
             }
@@ -218,12 +259,15 @@ final class CodexUsageViewerStore: ObservableObject {
         localCodexCheckedAt = cachedSnapshot.localCodexCheckedAt
         localClaudeEmail = cachedSnapshot.localClaudeEmail
         localClaudeCheckedAt = cachedSnapshot.localClaudeCheckedAt
+        localGeminiEmail = cachedSnapshot.localGeminiEmail
+        localGeminiCheckedAt = cachedSnapshot.localGeminiCheckedAt
         if arguments.contains("--demo") {
             isDemo = true
             accounts = UsageSnapshot.preview.accounts
         }
         updateLocalCodexMatchStatus()
         updateLocalClaudeMatchStatus()
+        updateLocalGeminiMatchStatus()
         if startsPolling {
             pollTask = Task { [weak self] in
                 await self?.backgroundService?.registerIfNeeded()
@@ -245,13 +289,20 @@ final class CodexUsageViewerStore: ObservableObject {
         if let connection = connections[id] { return connection }
         guard CodexUsageViewerConstants.accountIDs.contains(id),
               let account = accounts.first(where: { $0.id == id }) else { throw CodexConnectionError.invalidAccount }
-        let executable = account.provider == .codex
-            ? dependencies.locateExecutable(codexPath) : dependencies.locateClaudeExecutable(claudePath)
-        guard let executable else {
-            throw NSError(domain: "CodexUsageViewer", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(account.provider.displayName) CLI wasn’t found. Choose its executable in Settings, then try again."])
+        let executable: URL? = switch account.provider {
+        case .codex: dependencies.locateExecutable(codexPath)
+        case .claude: dependencies.locateClaudeExecutable(claudePath)
+        case .gemini: dependencies.locateGeminiExecutable(geminiPath)
         }
-        let connection = account.provider == .codex
-            ? dependencies.makeConnection(id, executable) : dependencies.makeClaudeConnection(id, executable)
+        guard let executable else {
+            let cliName = account.provider == .gemini ? "Antigravity CLI (agy)" : "\(account.provider.displayName) CLI"
+            throw NSError(domain: "CodexUsageViewer", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(cliName) wasn’t found. Choose its executable in Settings, then try again."])
+        }
+        let connection: any CodexAccountConnection = switch account.provider {
+        case .codex: dependencies.makeConnection(id, executable)
+        case .claude: dependencies.makeClaudeConnection(id, executable)
+        case .gemini: dependencies.makeGeminiConnection(id, executable)
+        }
         connections[id] = connection
         return connection
     }
@@ -304,6 +355,7 @@ final class CodexUsageViewerStore: ObservableObject {
             if managesChromeProfiles { preferences.set(profileSelections, forKey: "chromeProfiles") }
             updateLocalCodexMatchStatus()
             updateLocalClaudeMatchStatus()
+            updateLocalGeminiMatchStatus()
             persist()
         } catch { errorMessage = "Couldn’t remove account: \(error.localizedDescription)" }
     }
@@ -313,10 +365,12 @@ final class CodexUsageViewerStore: ObservableObject {
         if background != nil { await sendToBackground(.refresh); return }
         availableCodex = dependencies.locateExecutable(codexPath) != nil
         availableClaude = dependencies.locateClaudeExecutable(claudePath) != nil
+        availableGemini = dependencies.locateGeminiExecutable(geminiPath) != nil
         isRefreshing = true
         defer { isRefreshing = false }
         async let localRefresh: Void = refreshLocalCodexIdentity()
         async let localClaudeRefresh: Void = refreshLocalClaudeIdentity()
+        async let localGeminiRefresh: Void = refreshLocalGeminiIdentity()
         for id in accounts.map(\.id) {
             guard let account = accounts.first(where: { $0.id == id }),
                   account.state != .disconnected, login?.id != id else { continue }
@@ -324,8 +378,10 @@ final class CodexUsageViewerStore: ObservableObject {
         }
         await localRefresh
         await localClaudeRefresh
+        await localGeminiRefresh
         updateLocalCodexMatchStatus()
         updateLocalClaudeMatchStatus()
+        updateLocalGeminiMatchStatus()
         persist()
     }
 
@@ -428,6 +484,56 @@ final class CodexUsageViewerStore: ObservableObject {
         }
     }
 
+    private func refreshLocalGeminiIdentity() async {
+        guard !stopped, !isDemo else { return }
+        guard accounts.contains(where: { $0.provider == .gemini }) else { return }
+        let lookup = UUID()
+        localGeminiLookupID = lookup
+        guard let executable = dependencies.locateGeminiExecutable(geminiPath) else {
+            localGeminiEmail = nil
+            localGeminiCheckedAt = nil
+            localGeminiStatus = "Choose Antigravity CLI (agy) to detect your local Gemini account."
+            return
+        }
+        do {
+            let identity = try await dependencies.readLocalGeminiIdentity(executable)
+            guard localGeminiLookupID == lookup, !stopped, !isDemo else { return }
+            localGeminiCheckedAt = dependencies.now()
+            guard let identity else {
+                localGeminiEmail = nil
+                localGeminiStatus = "Local Gemini isn’t signed in."
+                return
+            }
+            guard identity.type == "gemini", let email = identity.email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty else {
+                localGeminiEmail = nil
+                localGeminiStatus = "Local Gemini didn’t return an account email."
+                return
+            }
+            localGeminiEmail = email
+            updateLocalGeminiMatchStatus()
+        } catch {
+            guard localGeminiLookupID == lookup else { return }
+            localGeminiEmail = nil
+            localGeminiCheckedAt = nil
+            localGeminiStatus = "Local Gemini identity couldn’t be read. Refresh to try again."
+        }
+    }
+
+    private func updateLocalGeminiMatchStatus() {
+        guard !isDemo else { localGeminiStatus = nil; return }
+        guard localGeminiEmail != nil, let checkedAt = localGeminiCheckedAt else { return }
+        let age = dependencies.now().timeIntervalSince(checkedAt)
+        guard age >= -60, age <= CodexUsageViewerConstants.staleInterval else {
+            localGeminiStatus = "Refresh to check the local Gemini account."
+            return
+        }
+        if let account = accounts.first(where: { $0.provider == .gemini && isLocalAccount($0) }) {
+            localGeminiStatus = "Local Gemini is using \(account.displayName)."
+        } else {
+            localGeminiStatus = "Local Gemini uses an account that isn’t connected here."
+        }
+    }
+
     private func refreshAccount(_ id: String) async {
         guard !busyAccountIDs.contains(id), !pendingDisconnectIDs.contains(id), let index = accounts.firstIndex(where: { $0.id == id }) else { return }
         busyAccountIDs.insert(id)
@@ -457,6 +563,10 @@ final class CodexUsageViewerStore: ObservableObject {
             accounts[index].issue = error.localizedDescription
             if let claudeError = error as? ClaudeConnectionError,
                claudeError == .signInRequired || claudeError == .subscriptionRequired {
+                accounts[index].state = .needsSignIn
+                accounts[index].clearUsage()
+            } else if let geminiError = error as? GeminiConnectionError,
+                      geminiError == .signInRequired {
                 accounts[index].state = .needsSignIn
                 accounts[index].clearUsage()
             }
@@ -494,8 +604,11 @@ final class CodexUsageViewerStore: ObservableObject {
                     accounts[index] = AccountSnapshot(id: accountID, name: accounts[index].name, state: .needsSignIn, provider: accounts[index].provider)
                 }
                 await refreshAccount(accountID)
-                if account.provider == .claude { await refreshLocalClaudeIdentity() }
-                else { await refreshLocalCodexIdentity() }
+                switch account.provider {
+                case .claude: await refreshLocalClaudeIdentity()
+                case .codex: await refreshLocalCodexIdentity()
+                case .gemini: await refreshLocalGeminiIdentity()
+                }
                 persist()
                 if accounts.first(where: { $0.id == accountID })?.isConnected == true {
                     login = nil
@@ -520,9 +633,12 @@ final class CodexUsageViewerStore: ObservableObject {
               let attempt = pending.attemptID,
               accountID == nil || accountID == pending.id,
               loginID == nil || loginID == attempt,
-              accounts.first(where: { $0.id == pending.id })?.provider == .claude else { return }
+              let account = accounts.first(where: { $0.id == pending.id }),
+              account.provider == .claude || account.provider == .gemini else { return }
         guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, code.utf8.count <= 8_192 else {
-            login?.error = "Paste the complete authentication code from Claude."
+            login?.error = account.provider == .gemini
+                ? "Paste the authorization code or callback URL from Google."
+                : "Paste the complete authentication code from Claude."
             return
         }
         login?.isSubmittingCode = true
@@ -532,15 +648,24 @@ final class CodexUsageViewerStore: ObservableObject {
             return
         }
         do {
-            guard activeLoginID == attempt, let worker = connections[pending.id] else { throw ClaudeConnectionError.stopped }
+            guard activeLoginID == attempt, let worker = connections[pending.id] else {
+                throw account.provider == .gemini ? GeminiConnectionError.stopped : ClaudeConnectionError.stopped
+            }
             try await worker.submitLoginCode(code: code, loginID: attempt)
             // Keep submission disabled until the original login task finishes exchanging the code.
         } catch {
             guard login?.id == pending.id, login?.attemptID == attempt else { return }
             login?.isSubmittingCode = false
             // The CLI's raw diagnostics may include credentials; only known safe errors reach the UI.
-            login?.error = (error as? ClaudeConnectionError)?.localizedDescription
-                ?? "Claude couldn’t accept this authentication code. Start sign-in again."
+            if let claudeError = error as? ClaudeConnectionError {
+                login?.error = claudeError.localizedDescription
+            } else if let geminiError = error as? GeminiConnectionError {
+                login?.error = geminiError.localizedDescription
+            } else {
+                login?.error = account.provider == .gemini
+                    ? "Gemini couldn’t accept this authorization code. Start sign-in again."
+                    : "Claude couldn’t accept this authentication code. Start sign-in again."
+            }
         }
     }
 
@@ -599,6 +724,7 @@ final class CodexUsageViewerStore: ObservableObject {
             accounts[index] = AccountSnapshot(id: accountID, name: accounts[index].name, provider: accounts[index].provider)
             updateLocalCodexMatchStatus()
             updateLocalClaudeMatchStatus()
+            updateLocalGeminiMatchStatus()
             persist()
         } catch { errorMessage = "Couldn’t disconnect: \(error.localizedDescription)" }
     }
@@ -614,6 +740,7 @@ final class CodexUsageViewerStore: ObservableObject {
         isDemo = enabled
         updateLocalCodexMatchStatus()
         updateLocalClaudeMatchStatus()
+        updateLocalGeminiMatchStatus()
     }
 
     func openDashboard() {
@@ -628,6 +755,7 @@ final class CodexUsageViewerStore: ObservableObject {
         loginTask?.cancel()
         localLookupID = UUID()
         localClaudeLookupID = UUID()
+        localGeminiLookupID = UUID()
         connections.values.forEach { $0.stop() }
     }
 
@@ -657,15 +785,20 @@ final class CodexUsageViewerStore: ObservableObject {
             localClaudeEmail = state.snapshot.localClaudeEmail
             localClaudeCheckedAt = state.snapshot.localClaudeCheckedAt
             localClaudeStatus = state.localClaudeStatus
+            localGeminiEmail = state.snapshot.localGeminiEmail
+            localGeminiCheckedAt = state.snapshot.localGeminiCheckedAt
+            localGeminiStatus = state.localGeminiStatus
             isRefreshing = state.isRefreshing
             busyAccountIDs = Set(state.busyAccountIDs)
             login = state.login
             availableCodex = state.availableCodex
             availableClaude = state.availableClaude
+            availableGemini = state.availableGemini
             errorMessage = state.errorMessage
             applyingBackgroundState = true
             codexPath = state.codexPath
             claudePath = state.claudePath
+            geminiPath = state.geminiPath
             applyingBackgroundState = false
             backgroundStatus = "Active · updates continue after you quit the app."
             backgroundNeedsApproval = false
@@ -691,11 +824,14 @@ final class CodexUsageViewerStore: ObservableObject {
         snapshot.localCodexCheckedAt = localCodexCheckedAt
         snapshot.localClaudeEmail = localClaudeEmail
         snapshot.localClaudeCheckedAt = localClaudeCheckedAt
+        snapshot.localGeminiEmail = localGeminiEmail
+        snapshot.localGeminiCheckedAt = localGeminiCheckedAt
         return BackgroundState(snapshot: snapshot, isRefreshing: isRefreshing,
                                busyAccountIDs: Array(busyAccountIDs), login: login,
                                availableCodex: availableCodex, localCodexStatus: localCodexStatus,
                                errorMessage: errorMessage, codexPath: codexPath,
-                               availableClaude: availableClaude, claudePath: claudePath, localClaudeStatus: localClaudeStatus)
+                               availableClaude: availableClaude, claudePath: claudePath, localClaudeStatus: localClaudeStatus,
+                               availableGemini: availableGemini, geminiPath: geminiPath, localGeminiStatus: localGeminiStatus)
     }
 
     private func persist() {
@@ -707,6 +843,8 @@ final class CodexUsageViewerStore: ObservableObject {
             snapshot.localCodexCheckedAt = localCodexCheckedAt
             snapshot.localClaudeEmail = localClaudeEmail
             snapshot.localClaudeCheckedAt = localClaudeCheckedAt
+            snapshot.localGeminiEmail = localGeminiEmail
+            snapshot.localGeminiCheckedAt = localGeminiCheckedAt
             try dependencies.saveSnapshot(snapshot)
             dependencies.reloadWidgets()
         } catch { errorMessage = error.localizedDescription }

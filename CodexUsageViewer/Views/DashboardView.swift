@@ -55,7 +55,7 @@ struct DashboardView: View {
                 disconnecting = nil
             }
         } message: {
-            Text("This removes this account’s connection from Claude and Codex Usage Viewer. You can sign in again at any time.")
+            Text("This removes this account’s connection from AI Usage Viewer. You can sign in again at any time.")
         }
         .confirmationDialog(
             "Remove \(removing?.displayName ?? "account")?",
@@ -88,7 +88,7 @@ struct DashboardView: View {
             HStack(spacing: 12) {
                 CodexUsageViewerMark(size: 39)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Claude and Codex Usage Viewer")
+                    Text("AI Usage Viewer")
                         .font(.system(size: 22, weight: .semibold, design: .rounded))
                         .tracking(-0.6)
                         .accessibilityIdentifier("codexusageviewer.title")
@@ -148,7 +148,7 @@ struct DashboardView: View {
                         Image(systemName: "slider.horizontal.3").frame(width: 17)
                     }
                     .buttonStyle(.glass)
-                    .accessibilityLabel("Claude and Codex Usage Viewer settings")
+                    .accessibilityLabel("AI Usage Viewer settings")
                     .accessibilityIdentifier("codexusageviewer.settings")
                     .help("Settings")
                 }
@@ -167,6 +167,7 @@ struct DashboardView: View {
                 Menu {
                     Button("Add Claude account") { Task { await store.addAccount(provider: .claude) } }
                     Button("Add Codex account") { Task { await store.addAccount(provider: .codex) } }
+                    Button("Add Gemini account") { Task { await store.addAccount(provider: .gemini) } }
                 } label: {
                     Label("Add account", systemImage: "plus")
                 }
@@ -220,7 +221,7 @@ struct DashboardView: View {
             HStack(alignment: .top, spacing: 18) {
                 Label(connectedCount == 0
                       ? "Connect each account using its matching Chrome profile."
-                      : "Add a widget: control-click your desktop → Edit Widgets → Claude and Codex Usage Viewer.",
+                      : "Add a widget: control-click your desktop → Edit Widgets → AI Usage Viewer.",
                       systemImage: connectedCount == 0 ? "person.crop.rectangle.stack" : "rectangle.on.rectangle")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -239,9 +240,17 @@ struct DashboardView: View {
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier(provider == .codex ? "codexusageviewer.localStatus" : "codexusageviewer.localClaudeStatus")
+                        .accessibilityIdentifier(localStatusIdentifier(for: provider))
                 }
             }
+        }
+    }
+
+    private func localStatusIdentifier(for provider: AccountProvider) -> String {
+        switch provider {
+        case .codex: return "codexusageviewer.localStatus"
+        case .claude: return "codexusageviewer.localClaudeStatus"
+        case .gemini: return "codexusageviewer.localGeminiStatus"
         }
     }
 
@@ -548,6 +557,7 @@ private struct AccountCard: View {
                 )) {
                     Text("Claude").tag(AccountProvider.claude)
                     Text("Codex").tag(AccountProvider.codex)
+                    Text("Gemini").tag(AccountProvider.gemini)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -609,11 +619,16 @@ private struct AccountResourcesView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
-            resource("Credits", symbol: "c.circle", value: account.creditsValue(at: now), expiry: nil, key: "credits",
-                     description: account.provider == .claude
-                     ? "Purchased extra usage credit balance reported by this Claude account. Separate from its monthly spending limit."
-                     : "Available credit balance reported by this account.")
-            if account.provider == .claude {
+            switch account.provider {
+            case .codex:
+                resource("Credits", symbol: "c.circle", value: account.creditsValue(at: now), expiry: nil, key: "credits",
+                         description: "Available credit balance reported by this account.")
+                resource("Usage resets", symbol: "arrow.counterclockwise", value: account.resetsValue(at: now),
+                         expiry: .some(account.resetExpiry(at: now)), key: "availableResets",
+                         description: "Earned usage resets available to use. Separate from the automatic reset countdowns.")
+            case .claude:
+                resource("Credits", symbol: "c.circle", value: account.creditsValue(at: now), expiry: nil, key: "credits",
+                         description: "Purchased extra usage credit balance reported by this Claude account. Separate from its monthly spending limit.")
                 if account.hasEarnedResets {
                     resource("Usage resets", symbol: "arrow.counterclockwise", value: account.resetsValue(at: now),
                              expiry: .some(account.resetExpiry(at: now)), key: "availableResets",
@@ -622,10 +637,9 @@ private struct AccountResourcesView: View {
                              expiry: .some(account.resetExpiry(fable: true, at: now)), key: "fableResets",
                              description: "Earned resets that give back what Fable used this week.")
                 }
-            } else {
-                resource("Usage resets", symbol: "arrow.counterclockwise", value: account.resetsValue(at: now),
-                         expiry: .some(account.resetExpiry(at: now)), key: "availableResets",
-                         description: "Earned usage resets available to use. Separate from the automatic reset countdowns.")
+            case .gemini:
+                resource("AI credits", symbol: "c.circle", value: account.creditsValue(at: now), expiry: nil, key: "credits",
+                         description: "Available AI credit balance reported by this Gemini account.")
             }
         }
         .padding(.top, 12)

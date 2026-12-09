@@ -34,7 +34,7 @@ enum SharedSnapshotStore {
 
     static func save(_ snapshot: UsageSnapshot) throws {
         guard let url = fileURL else {
-            throw NSError(domain: "CodexUsageViewer", code: 1, userInfo: [NSLocalizedDescriptionKey: "Claude and Codex Usage Viewer couldn’t access its widget storage. Check the app’s signing and App Group configuration."])
+            throw NSError(domain: "CodexUsageViewer", code: 1, userInfo: [NSLocalizedDescriptionKey: "AI Usage Viewer couldn’t access its widget storage. Check the app’s signing and App Group configuration."])
         }
         try write(snapshot, to: url)
     }

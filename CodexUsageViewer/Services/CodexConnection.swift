@@ -271,7 +271,7 @@ final class CodexConnection: CodexAccountConnection {
             guard let self else { throw CodexConnectionError.stopped }
             try self.startTransport()
             let _: EmptyResponse = try await self.request("initialize", params: [
-                "clientInfo": ["name": "codexusageviewer", "title": "Claude and Codex Usage Viewer", "version": CodexUsageViewerVersion.display],
+                "clientInfo": ["name": "codexusageviewer", "title": "AI Usage Viewer", "version": CodexUsageViewerVersion.display],
                 "capabilities": ["experimentalApi": false]
             ])
             try Task.checkCancellation()

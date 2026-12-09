@@ -54,7 +54,7 @@ struct CodexUsageViewerApp: App {
     @State private var showsUpdateResult = false
 
     var body: some Scene {
-        Window("Claude and Codex Usage Viewer", id: "dashboard") {
+        Window("AI Usage Viewer", id: "dashboard") {
             DashboardHost(store: store)
                 .environmentObject(updateChecker)
                 .onAppear { appDelegate.store = store }
@@ -73,11 +73,11 @@ struct CodexUsageViewerApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .appTermination) {
-                Button("Quit Claude and Codex Usage Viewer \(CodexUsageViewerVersion.display)") { NSApp.terminate(nil) }
+                Button("Quit AI Usage Viewer \(CodexUsageViewerVersion.display)") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")
             }
             CommandGroup(replacing: .appInfo) {
-                Button("About Claude and Codex Usage Viewer") {
+                Button("About AI Usage Viewer") {
                     NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: CodexUsageViewerVersion.display])
                 }
                 Button("Check for Updates…") {

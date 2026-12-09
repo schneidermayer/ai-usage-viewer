@@ -36,6 +36,10 @@ final class BackgroundHelperService: NSObject, BackgroundHelperProtocol {
                 guard path.utf8.count <= 4_096 else { reply(Data()); return }
                 store.claudePath = path
                 requestRefresh()
+            case .setGeminiExecutable(let path):
+                guard path.utf8.count <= 4_096 else { reply(Data()); return }
+                store.geminiPath = path
+                requestRefresh()
             }
             reply((try? JSONEncoder().encode(store.backgroundState)) ?? Data())
         }
@@ -82,7 +86,7 @@ enum CodexUsageViewerHelperMain {
         guard proc_pidpath(getpid(), &executablePath, UInt32(executablePath.count)) > 0 else { exit(EXIT_FAILURE) }
         let helperURL = URL(fileURLWithPath: String(cString: executablePath))
         CodexConnection.workerLauncherURL = helperURL
-        let widgetReloader = WidgetReloadProcess(executable: helperURL.deletingLastPathComponent().appendingPathComponent("Claude and Codex Usage Viewer"))
+        let widgetReloader = WidgetReloadProcess(executable: helperURL.deletingLastPathComponent().appendingPathComponent("AI Usage Viewer"))
         var dependencies = CodexUsageViewerStoreDependencies.live
         dependencies.reloadWidgets = { widgetReloader.reload() }
         let preferences = UserDefaults(suiteName: BackgroundServiceConstants.appIdentifier)!

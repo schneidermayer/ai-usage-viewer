@@ -32,6 +32,7 @@ enum BackgroundCommand: Codable, Equatable, Sendable {
     case disconnect(accountID: String)
     case setExecutable(path: String)
     case setClaudeExecutable(path: String)
+    case setGeminiExecutable(path: String)
     case addAccount(provider: AccountProvider)
     case removeAccount(accountID: String)
     case setProvider(accountID: String, provider: AccountProvider)
@@ -51,6 +52,9 @@ struct BackgroundState: Codable, Sendable {
     var availableClaude: Bool = false
     var claudePath: String = ""
     var localClaudeStatus: String? = nil
+    var availableGemini: Bool = false
+    var geminiPath: String = ""
+    var localGeminiStatus: String? = nil
 }
 
 @MainActor

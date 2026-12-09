@@ -231,10 +231,23 @@ enum AccountConnectionState: String, Codable, Sendable {
 }
 
 enum AccountProvider: String, Codable, CaseIterable, Sendable {
-    case codex, claude
+    case codex, claude, gemini
 
-    var displayName: String { self == .codex ? "Codex" : "Claude" }
-    var identityType: String { self == .codex ? "chatgpt" : "claude" }
+    var displayName: String {
+        switch self {
+        case .codex: return "Codex"
+        case .claude: return "Claude"
+        case .gemini: return "Gemini"
+        }
+    }
+
+    var identityType: String {
+        switch self {
+        case .codex: return "chatgpt"
+        case .claude: return "claude"
+        case .gemini: return "gemini"
+        }
+    }
 }
 
 struct AccountSnapshot: Codable, Equatable, Identifiable, Sendable {
@@ -262,12 +275,26 @@ struct AccountSnapshot: Codable, Equatable, Identifiable, Sendable {
     /// Display labels; preserve the reported plan in storage.
     var subscriptionDisplayName: String? {
         guard let plan = plan?.trimmingCharacters(in: .whitespacesAndNewlines), !plan.isEmpty else { return nil }
-        guard provider == .codex else { return plan }
-        switch plan.lowercased() {
-        case "prolite": return "100"
-        case "pro": return "200"
-        case "promax": return "500"
-        default: return plan
+        switch provider {
+        case .codex:
+            switch plan.lowercased() {
+            case "prolite": return "100"
+            case "pro": return "200"
+            case "promax": return "500"
+            default: return plan
+            }
+        case .claude:
+            return plan
+        case .gemini:
+            if plan.caseInsensitiveCompare("Gemini Enterprise") == .orderedSame {
+                return "Enterprise"
+            }
+            let prefix = "google ai "
+            if plan.lowercased().hasPrefix(prefix) {
+                let trimmed = String(plan.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+            return plan
         }
     }
 
@@ -275,7 +302,9 @@ struct AccountSnapshot: Codable, Equatable, Identifiable, Sendable {
     var fableWindow: QuotaWindow? { buckets.first(where: { $0.id == "claude_fable" })?.secondary }
     var isConnected: Bool { state == .connected }
     /// Claude reports earned resets only when it offers them; Codex always has the resources row.
-    var hasEarnedResets: Bool { provider == .codex || resetCredits != nil || fableResetCredits != nil }
+    var hasEarnedResets: Bool {
+        provider == .codex || (provider == .claude && (resetCredits != nil || fableResetCredits != nil))
+    }
 
     mutating func clearUsage() {
         buckets = []
@@ -349,9 +378,14 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
     var localCodexCheckedAt: Date? = nil
     var localClaudeEmail: String? = nil
     var localClaudeCheckedAt: Date? = nil
+    var localGeminiEmail: String? = nil
+    var localGeminiCheckedAt: Date? = nil
     func isLocalAccount(_ account: AccountSnapshot, at date: Date = .now) -> Bool {
-        let local = account.provider == .codex
-            ? (localCodexEmail, localCodexCheckedAt) : (localClaudeEmail, localClaudeCheckedAt)
+        let local: (String?, Date?) = switch account.provider {
+        case .codex: (localCodexEmail, localCodexCheckedAt)
+        case .claude: (localClaudeEmail, localClaudeCheckedAt)
+        case .gemini: (localGeminiEmail, localGeminiCheckedAt)
+        }
         guard account.isConnected, let email = account.email, let localIdentityEmail = local.0,
               let checkedAt = local.1,
               date.timeIntervalSince(checkedAt) <= CodexUsageViewerConstants.staleInterval,
@@ -385,6 +419,26 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
         accounts[1].buckets.append(UsageBucket(limitId: "claude_fable", limitName: "Fable", secondary: QuotaWindow(usedPercent: 36, windowDurationMins: 10_080, resetsAt: Int(now.timeIntervalSince1970) + 259_200)))
         accounts[1].resetCredits = RateLimitResetCredits(availableCount: 1, earliestExpiresAt: Int(now.timeIntervalSince1970) + 604_800)
         accounts[1].fableResetCredits = RateLimitResetCredits(availableCount: 3, earliestExpiresAt: Int(now.timeIntervalSince1970) + 432_000)
+
+        accounts[2].provider = .gemini
+        accounts[2].plan = "Google AI Ultra"
+        accounts[2].buckets = [
+            UsageBucket(
+                limitId: "gemini",
+                limitName: "Gemini",
+                primary: QuotaWindow(usedPercent: 12, windowDurationMins: 300, resetsAt: Int(now.timeIntervalSince1970) + 12_600),
+                secondary: QuotaWindow(usedPercent: 4, windowDurationMins: 10_080, resetsAt: Int(now.timeIntervalSince1970) + 525_600),
+                credits: CreditBalance(hasCredits: true, unlimited: false, balance: "42")
+            ),
+            UsageBucket(
+                limitId: "gemini_3p",
+                limitName: "Claude and GPT models",
+                primary: QuotaWindow(usedPercent: 0, windowDurationMins: 300, resetsAt: Int(now.timeIntervalSince1970) + 12_600),
+                secondary: QuotaWindow(usedPercent: 0, windowDurationMins: 10_080, resetsAt: Int(now.timeIntervalSince1970) + 525_600)
+            )
+        ]
+        accounts[2].resetCredits = nil
+        accounts[2].fableResetCredits = nil
         return UsageSnapshot(accounts: accounts, savedAt: now)
     }
 }

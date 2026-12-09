@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class GitHubUpdateCheckerTests: XCTestCase {
-    private let endpoint = URL(string: "https://api.github.com/repos/schneidermayer/claude-and-codex-usage-viewer/releases/latest")!
+    private let endpoint = URL(string: "https://api.github.com/repos/schneidermayer/ai-usage-viewer/releases/latest")!
 
     private func payload(tag: String = "2.3.1", draft: Bool = false, prerelease: Bool = false) throws -> Data {
         try JSONSerialization.data(withJSONObject: [
@@ -36,7 +36,7 @@ final class GitHubUpdateCheckerTests: XCTestCase {
             await checker.check()
             XCTAssertEqual(checker.state, .available(.init(
                 version: latest,
-                url: URL(string: "https://github.com/schneidermayer/claude-and-codex-usage-viewer/releases/tag/\(latest)")!)))
+                url: URL(string: "https://github.com/schneidermayer/ai-usage-viewer/releases/tag/\(latest)")!)))
         }
     }
 
@@ -64,7 +64,7 @@ final class GitHubUpdateCheckerTests: XCTestCase {
         await checker.check()
         XCTAssertEqual(checker.state, .available(.init(
             version: "2.3.1",
-            url: URL(string: "https://github.com/schneidermayer/claude-and-codex-usage-viewer/releases/tag/v2.3.1")!)))
+            url: URL(string: "https://github.com/schneidermayer/ai-usage-viewer/releases/tag/v2.3.1")!)))
     }
 
     func testMalformedAndUnstableReleaseTagsFail() async throws {
