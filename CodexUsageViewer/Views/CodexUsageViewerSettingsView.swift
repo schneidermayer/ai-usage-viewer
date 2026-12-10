@@ -106,7 +106,13 @@ struct CodexUsageViewerSettingsView: View {
     private func connection(provider: AccountProvider, path: Binding<String>, available: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("\(provider.displayName) connection").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 7) {
+                    CodexUsageViewerProviderMark(provider: provider)
+                        .fill(.primary)
+                        .frame(width: 13, height: 13)
+                        .accessibilityHidden(true)
+                    Text("\(provider.displayName) connection").font(.system(size: 13, weight: .semibold))
+                }
                 Spacer()
                 Label(available ? "Ready" : "Setup needed", systemImage: available ? "checkmark.circle.fill" : "exclamationmark.circle")
                     .font(.system(size: 11))

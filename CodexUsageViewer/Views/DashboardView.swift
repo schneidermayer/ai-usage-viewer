@@ -314,11 +314,17 @@ private struct AccountCard: View {
 
     private var cardHeader: some View {
         HStack(alignment: .top, spacing: 10) {
-            Text(String(format: "%02d", index + 1))
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(accent)
-                .frame(width: 34, height: 34)
-                .background(accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 11))
+            CodexUsageViewerProviderMark(provider: account.provider)
+                .fill(accent)
+                .frame(width: 19, height: 19)
+                .frame(width: 38, height: 38)
+                .background(accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(accent.opacity(0.22), lineWidth: 1)
+                }
+                .help(account.provider.displayName)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(account.displayName)
                     .font(.system(size: 14, weight: .semibold))
@@ -377,8 +383,8 @@ private struct AccountCard: View {
     private var accountBadges: some View {
         HStack(spacing: 7) {
             Text(account.provider.displayName)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary)
                 .accessibilityIdentifier("codexusageviewer.provider.\(account.id)")
             if account.isConnected, let plan = account.subscriptionDisplayName {
                 Text(plan)
@@ -693,17 +699,22 @@ private struct AccountLimitsSheet: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 20) {
                 HStack(alignment: .top, spacing: 11) {
-                    Image(systemName: "chart.bar.xaxis")
-                        .font(.system(size: 23, weight: .light))
-                        .foregroundStyle(accent)
+                    CodexUsageViewerProviderMark(provider: account.provider)
+                        .fill(accent)
+                        .frame(width: 22, height: 22)
                         .frame(width: 43, height: 43)
-                        .background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 13))
+                        .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(accent.opacity(0.22), lineWidth: 1)
+                        }
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 5) {
                         Text("All usage limits")
                             .font(.system(size: 24, weight: .semibold))
                             .tracking(-0.65)
                             .accessibilityIdentifier("codexusageviewer.limits.title")
-                        Text(account.displayName)
+                        Text("\(account.provider.displayName) · \(account.displayName)")
                             .font(.system(size: 13, weight: .medium))
                         if let email = account.email {
                             Text(email)

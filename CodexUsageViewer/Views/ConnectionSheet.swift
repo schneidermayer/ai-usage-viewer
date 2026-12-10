@@ -23,7 +23,16 @@ struct ConnectionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             HStack {
-                CodexUsageViewerMark(size: 41)
+                CodexUsageViewerProviderMark(provider: provider)
+                    .fill(accent)
+                    .frame(width: 21, height: 21)
+                    .frame(width: 41, height: 41)
+                    .background(accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(accent.opacity(0.22), lineWidth: 1)
+                    }
+                    .accessibilityHidden(true)
                 Spacer()
                 Button { Task { await store.cancelLogin() } } label: {
                     Image(systemName: "xmark")
@@ -36,7 +45,7 @@ struct ConnectionSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 9) {
-                CodexUsageViewerEyebrow(text: "A NEW CONNECTION")
+                CodexUsageViewerEyebrow(text: "NEW \(provider.displayName.uppercased()) CONNECTION")
                 Text("Bring \(store.login?.accountName ?? "your account") into view.")
                     .font(.system(size: 27, weight: .semibold))
                     .tracking(-0.8)
