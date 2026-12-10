@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import XCTest
 @testable import CodexUsageViewerCore
 
@@ -10,7 +11,8 @@ final class GeminiConnectionTests: XCTestCase {
         var root: URL { base.appendingPathComponent("app/GeminiAccounts") }
         @MainActor func connection(loginTimeout: TimeInterval = 2) -> GeminiConnection {
             GeminiConnection(accountID: "account-1", executableURL: executable, accountRoot: root,
-                             requestTimeout: 5, loginTimeout: loginTimeout)
+                             requestTimeout: 5, loginTimeout: loginTimeout,
+                             keychainPassphrase: { _ in Data("test-slot-passphrase-1234567890".utf8) })
         }
         func remove() { try? FileManager.default.removeItem(at: base) }
     }
@@ -288,5 +290,29 @@ final class GeminiConnectionTests: XCTestCase {
         )
         XCTAssertEqual(local["HOME"], base.path)
         XCTAssertNil(local["GEMINI_API_KEY"])
+    }
+
+    func testIsolatedSlotProvisionsAndUnlocksPrivateKeychain() async throws {
+        let fixture = try fixture()
+        defer { fixture.remove() }
+        let connection = fixture.connection()
+        defer { connection.stop() }
+
+        let identity = try await connection.account()
+        XCTAssertEqual(identity?.email, "gemini@example.com")
+
+        let accountDir = fixture.root.appendingPathComponent("account-1", isDirectory: true)
+        let keychainURL = accountDir.appendingPathComponent("Library/Keychains/gemini.keychain")
+        let keychainDBURL = accountDir.appendingPathComponent("Library/Keychains/gemini.keychain-db")
+        let plistURL = accountDir.appendingPathComponent("Library/Preferences/com.apple.security.plist")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: keychainDBURL.path) || FileManager.default.fileExists(atPath: keychainURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: plistURL.path))
+
+        var kc: SecKeychain?
+        XCTAssertEqual(SecKeychainOpen(keychainURL.path, &kc), errSecSuccess)
+        XCTAssertEqual(SecKeychainLock(kc), errSecSuccess)
+
+        let reopenedIdentity = try await connection.account()
+        XCTAssertEqual(reopenedIdentity?.email, "gemini@example.com")
     }
 }

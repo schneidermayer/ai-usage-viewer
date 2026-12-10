@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Security
 
 /// Antigravity CLI (`agy`) owns browser sign-in, token renewal, and Keychain storage.
 /// Each app-owned account uses an isolated HOME under GeminiAccounts.
@@ -12,6 +13,7 @@ final class GeminiConnection: CodexAccountConnection {
     private let requestTimeout: TimeInterval
     private let loginTimeout: TimeInterval
     private let localUserDirectory: URL?
+    private let keychainPassphrase: ((String) throws -> Data)?
     private var processes: [UUID: GeminiProcess] = [:]
     private var loginProcess: GeminiProcess?
     private var loginID: String?
@@ -19,19 +21,23 @@ final class GeminiConnection: CodexAccountConnection {
     private var loginCodeSubmitted = false
     private var generation = UUID()
 
+    private nonisolated static let keychainPassphraseService = "com.inndevs.codexusageviewer.gemini-keychain"
+
     nonisolated static var accountRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/CodexUsageViewer/GeminiAccounts", isDirectory: true)
     }
 
     init(accountID: String, executableURL: URL, accountRoot: URL = GeminiConnection.accountRoot,
-         requestTimeout: TimeInterval = 30, loginTimeout: TimeInterval = 900) {
+         requestTimeout: TimeInterval = 30, loginTimeout: TimeInterval = 900,
+         keychainPassphrase: ((String) throws -> Data)? = nil) {
         self.accountID = accountID
         self.executableURL = executableURL
         self.accountRoot = accountRoot
         self.requestTimeout = requestTimeout
         self.loginTimeout = loginTimeout
         self.localUserDirectory = nil
+        self.keychainPassphrase = keychainPassphrase
     }
 
     private init(localIdentityExecutable: URL, userDirectory: URL, requestTimeout: TimeInterval) {
@@ -41,6 +47,7 @@ final class GeminiConnection: CodexAccountConnection {
         self.requestTimeout = requestTimeout
         loginTimeout = 0
         localUserDirectory = userDirectory
+        keychainPassphrase = nil
     }
 
     /// Read the default local Gemini identity via read-only ACP initialize + session/list.
@@ -91,6 +98,7 @@ final class GeminiConnection: CodexAccountConnection {
     func account() async throws -> CodexIdentity? {
         guard localUserDirectory == nil else { throw GeminiConnectionError.readOnly }
         let directory = try prepareDirectory()
+        try await ensureIsolatedKeychain(in: directory)
         let logURL = try Self.makeTempLogFile()
         defer { try? FileManager.default.removeItem(at: logURL) }
 
@@ -141,6 +149,7 @@ final class GeminiConnection: CodexAccountConnection {
         guard localUserDirectory == nil else { throw GeminiConnectionError.readOnly }
         let attempt = generation
         let directory = try prepareDirectory()
+        try await ensureIsolatedKeychain(in: directory)
         let usageLogURL = try Self.makeTempLogFile()
         defer { try? FileManager.default.removeItem(at: usageLogURL) }
 
@@ -177,6 +186,7 @@ final class GeminiConnection: CodexAccountConnection {
         guard localUserDirectory == nil else { throw GeminiConnectionError.readOnly }
         guard loginProcess == nil else { throw GeminiConnectionError.loginInProgress }
         let directory = try prepareDirectory()
+        try await ensureIsolatedKeychain(in: directory)
         let process = try start(["acp", "--login"], directory: directory, combineStdErr: true)
         loginProcess = process
         let id = UUID().uuidString
@@ -265,6 +275,7 @@ final class GeminiConnection: CodexAccountConnection {
         guard localUserDirectory == nil else { throw GeminiConnectionError.readOnly }
         if let loginID { await cancelLogin(loginID: loginID) }
         let directory = try prepareDirectory()
+        try await ensureIsolatedKeychain(in: directory)
         let logURL = try Self.makeTempLogFile()
         defer { try? FileManager.default.removeItem(at: logURL) }
 
@@ -313,6 +324,136 @@ final class GeminiConnection: CodexAccountConnection {
             try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
         }
         return directory
+    }
+
+    /// Provision and unlock a private per-slot macOS Keychain under the slot's isolated HOME
+    /// so `agy` never touches the user's login Keychain or triggers "Keychain Not Found".
+    private func ensureIsolatedKeychain(in directory: URL) async throws {
+        let resolvedHome = directory.standardizedFileURL.resolvingSymlinksInPath()
+        let manager = FileManager.default
+        let libraryDir = resolvedHome.appendingPathComponent("Library", isDirectory: true)
+        let keychainsDir = libraryDir.appendingPathComponent("Keychains", isDirectory: true)
+        let preferencesDir = libraryDir.appendingPathComponent("Preferences", isDirectory: true)
+        for dir in [libraryDir, keychainsDir, preferencesDir] {
+            if !manager.fileExists(atPath: dir.path) {
+                try manager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        }
+
+        let keychainURL = keychainsDir.appendingPathComponent("gemini.keychain")
+        let keychainDBURL = keychainsDir.appendingPathComponent("gemini.keychain-db")
+        let passphrase = try loadSlotPassphrase()
+
+        if !manager.fileExists(atPath: keychainURL.path), !manager.fileExists(atPath: keychainDBURL.path) {
+            var created: SecKeychain?
+            let createStatus = passphrase.withUnsafeBytes { buf in
+                SecKeychainCreate(keychainURL.path, UInt32(buf.count), buf.baseAddress, false, nil, &created)
+            }
+            guard createStatus == errSecSuccess, let created else {
+                throw GeminiConnectionError.keychainUnavailable
+            }
+            var settings = SecKeychainSettings(
+                version: UInt32(SEC_KEYCHAIN_SETTINGS_VERS1),
+                lockOnSleep: false,
+                useLockInterval: false,
+                lockInterval: UInt32(INT32_MAX)
+            )
+            _ = SecKeychainSetSettings(created, &settings)
+        }
+
+        var opened: SecKeychain?
+        guard SecKeychainOpen(keychainURL.path, &opened) == errSecSuccess, let opened else {
+            throw GeminiConnectionError.keychainUnavailable
+        }
+        let unlockStatus = passphrase.withUnsafeBytes { buf in
+            SecKeychainUnlock(opened, UInt32(buf.count), buf.baseAddress, true)
+        }
+        guard unlockStatus == errSecSuccess else {
+            throw GeminiConnectionError.keychainUnavailable
+        }
+
+        let securityPlistURL = preferencesDir.appendingPathComponent("com.apple.security.plist")
+        if !manager.fileExists(atPath: securityPlistURL.path) {
+            let securityTool = URL(fileURLWithPath: "/usr/bin/security")
+            let defaultResult = try await runSystemUtility(securityTool, arguments: ["default-keychain", "-s", keychainURL.path], directory: resolvedHome)
+            guard defaultResult.status == 0 else { throw GeminiConnectionError.keychainUnavailable }
+            let listResult = try await runSystemUtility(securityTool, arguments: ["list-keychains", "-s", keychainURL.path], directory: resolvedHome)
+            guard listResult.status == 0 else { throw GeminiConnectionError.keychainUnavailable }
+        }
+    }
+
+    private func loadSlotPassphrase() throws -> Data {
+        if let keychainPassphrase {
+            return try keychainPassphrase(accountID)
+        }
+        return try Self.slotKeychainPassphrase(accountID: accountID)
+    }
+
+    private static func slotKeychainPassphrase(accountID: String) throws -> Data {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainPassphraseService,
+            kSecAttrAccount as String: accountID,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecSuccess, let data = result as? Data, !data.isEmpty {
+            return data
+        }
+        guard status == errSecItemNotFound else {
+            throw GeminiConnectionError.keychainUnavailable
+        }
+        var randomBytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, randomBytes.count, &randomBytes) == errSecSuccess else {
+            throw GeminiConnectionError.keychainUnavailable
+        }
+        let encoded = Data(randomBytes).base64EncodedData()
+        let addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainPassphraseService,
+            kSecAttrAccount as String: accountID,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: encoded
+        ]
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        guard addStatus == errSecSuccess else {
+            throw GeminiConnectionError.keychainUnavailable
+        }
+        return encoded
+    }
+
+    private func runSystemUtility(_ executable: URL, arguments: [String], directory: URL) async throws -> (data: Data, status: Int32) {
+        let child = Process()
+        var args = arguments
+        child.executableURL = executable
+        let sharedGroup = CodexConnection.workerLauncherURL != nil
+        if let launcher = CodexConnection.workerLauncherURL {
+            child.executableURL = launcher
+            args = ["--codex-worker", String(getpid()), String(getpgrp()), executable.path] + args
+        }
+        child.arguments = args
+        child.currentDirectoryURL = directory
+        child.environment = Self.isolatedEnvironment(executableURL: executableURL, accountDirectory: directory)
+        let stdin = Pipe(), stdout = Pipe()
+        child.standardInput = stdin
+        child.standardOutput = stdout
+        child.standardError = FileHandle.nullDevice
+        let captured = GeminiProcess(process: child, input: stdin.fileHandleForWriting,
+                                     output: stdout.fileHandleForReading, sharesHelperGroup: sharedGroup)
+        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        stdout.fileHandleForReading.readabilityHandler = { [weak captured] handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil }
+            Task { @MainActor [weak captured] in captured?.append(data) }
+        }
+        processes[captured.id] = captured
+        do { try child.run() }
+        catch { cleanup(captured); throw GeminiConnectionError.keychainUnavailable }
+        defer { cleanup(captured) }
+        return try await wait(captured, timeout: requestTimeout)
     }
 
     private func start(_ arguments: [String], directory: URL, combineStdErr: Bool = false) throws -> GeminiProcess {
@@ -469,6 +610,12 @@ final class GeminiConnection: CodexAccountConnection {
         if manager.fileExists(atPath: directory.path) {
             try manager.removeItem(at: directory)
         }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainPassphraseService,
+            kSecAttrAccount as String: accountID
+        ]
+        _ = SecItemDelete(query as CFDictionary)
     }
 
     static func isolatedEnvironment(executableURL: URL, accountDirectory: URL,
@@ -684,7 +831,7 @@ enum GeminiUsageParser {
 }
 
 enum GeminiConnectionError: LocalizedError, Equatable {
-    case invalidAccount, unavailable, invalidResponse, signInRequired
+    case invalidAccount, unavailable, invalidResponse, signInRequired, keychainUnavailable
     case stopped, timedOut, loginInProgress, loginFailed, logoutFailed
     case invalidLoginCode, loginCodeMismatch, loginCodeAlreadySubmitted, readOnly
 
@@ -695,6 +842,7 @@ enum GeminiConnectionError: LocalizedError, Equatable {
         case .unavailable: return "Antigravity CLI (agy) could not start. Choose its executable in Settings."
         case .invalidResponse: return "Gemini returned an unreadable response. Try refreshing."
         case .signInRequired: return "Gemini sign-in has expired or is unavailable."
+        case .keychainUnavailable: return "Gemini’s private Keychain could not be opened. Unlock your login Keychain and refresh."
         case .stopped: return "The Gemini connection closed. Try refreshing."
         case .timedOut: return "Gemini took too long to respond. Try again."
         case .loginInProgress: return "Sign-in is already in progress for this Gemini account."
