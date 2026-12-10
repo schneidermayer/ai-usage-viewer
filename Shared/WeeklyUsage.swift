@@ -74,21 +74,6 @@ enum QuotaUsageState: Equatable {
     }
 }
 
-struct WeeklyResetProgress: Equatable {
-    static let duration: TimeInterval = 7 * 24 * 60 * 60
-    private let progress: QuotaResetProgress
-
-    init?(window: QuotaWindow, at date: Date = .now) {
-        guard window.windowDurationMins == 10_080,
-              let progress = QuotaResetProgress(window: window, at: date) else { return nil }
-        self.progress = progress
-    }
-
-    var secondsRemaining: TimeInterval { progress.secondsRemaining }
-    var fractionRemaining: Double { progress.fractionRemaining }
-    var countdown: String { progress.countdown }
-}
-
 struct QuotaResetProgress: Equatable {
     let duration: TimeInterval
     let secondsRemaining: TimeInterval

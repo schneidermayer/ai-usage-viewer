@@ -30,9 +30,7 @@ enum BackgroundCommand: Codable, Equatable, Sendable {
     case cancelLogin
     case submitLoginCode(accountID: String, loginID: String, code: String)
     case disconnect(accountID: String)
-    case setExecutable(path: String)
-    case setClaudeExecutable(path: String)
-    case setGeminiExecutable(path: String)
+    case setExecutable(provider: AccountProvider, path: String)
     case addAccount(provider: AccountProvider)
     case removeAccount(accountID: String)
     case setProvider(accountID: String, provider: AccountProvider)

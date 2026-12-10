@@ -6,40 +6,39 @@ struct CodexUsageViewerSettingsView: View {
     @ObservedObject var store: CodexUsageViewerStore
     @EnvironmentObject private var updateChecker: GitHubUpdateChecker
     @Environment(\.dismiss) private var dismiss
-    @State private var executablePath = ""
-    @State private var claudeExecutablePath = ""
-    @State private var geminiExecutablePath = ""
+    @State private var paths: [AccountProvider: String] = [:]
+
+    private let providers: [AccountProvider] = [.claude, .codex, .gemini]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 23) {
+        VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 11) {
-                CodexUsageViewerMark(size: 37)
-                VStack(alignment: .leading, spacing: 3) {
+                CodexUsageViewerMark(size: 34)
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Settings")
-                        .font(.system(size: 22, weight: .semibold))
-                        .tracking(-0.65)
+                        .font(.system(size: 20, weight: .semibold))
+                        .tracking(-0.5)
                     Text("AI Usage Viewer · Version \(CodexUsageViewerVersion.display)")
-                        .font(.system(size: 12))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Choose the command-line apps used for your private account connections.")
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Command-line apps used for private widget account connections.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                connection(provider: .claude, path: $claudeExecutablePath, available: store.availableClaude)
-                Divider()
-                connection(provider: .codex, path: $executablePath, available: store.availableCodex)
-                Divider()
-                connection(provider: .gemini, path: $geminiExecutablePath, available: store.availableGemini)
+                ForEach(Array(providers.enumerated()), id: \.element) { index, provider in
+                    if index > 0 { Divider() }
+                    connection(provider: provider)
+                }
             }
-            .padding(18)
-            .background(.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 16))
+            .padding(16)
+            .background(.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 14))
 
-            VStack(alignment: .leading, spacing: 15) {
-                detail(symbol: "arrow.clockwise", title: "Background updates", text: "A small helper checks connected accounts every three minutes, even after you quit the app. It starts when you log in and has no Dock or menu bar icon. macOS chooses when widgets refresh.")
-                VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 12) {
+                detail(symbol: "arrow.clockwise", title: "Background updates", text: "A helper checks connected widget accounts every three minutes, even after you quit the app.")
+                VStack(alignment: .leading, spacing: 6) {
                     Text(store.backgroundStatus)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -56,9 +55,8 @@ struct CodexUsageViewerSettingsView: View {
                     .buttonStyle(.link)
                     .font(.system(size: 11))
                 }
-                .padding(.leading, 34)
-                detail(symbol: "lock.shield", title: "Private account connections", text: "Each account has its own connection on this Mac. Your widget receives usage snapshots; it never receives sign-in credentials.")
-                detail(symbol: "clock", title: "Last reported usage", text: "Usage shows the last successful update. A reset countdown never assumes that a limit has recovered.")
+                .padding(.leading, 32)
+                detail(symbol: "lock.shield", title: "Private connections", text: "Credentials and web sessions stay on this Mac. Widgets receive only usage snapshots.")
             }
 
             AppUpdateStatusView(checker: updateChecker)
@@ -69,9 +67,12 @@ struct CodexUsageViewerSettingsView: View {
                     .foregroundStyle(.tertiary)
                 Spacer()
                 Button("Done") {
-                    if executablePath != store.codexPath { store.codexPath = executablePath }
-                    if claudeExecutablePath != store.claudePath { store.claudePath = claudeExecutablePath }
-                    if geminiExecutablePath != store.geminiPath { store.geminiPath = geminiExecutablePath }
+                    for provider in providers {
+                        let draft = paths[provider] ?? ""
+                        if draft != store.executablePath(for: provider) {
+                            store.setExecutablePath(draft, for: provider)
+                        }
+                    }
                     dismiss()
                 }
                 .buttonStyle(.glass)
@@ -79,23 +80,23 @@ struct CodexUsageViewerSettingsView: View {
                 .accessibilityIdentifier("codexusageviewer.settings.done")
             }
         }
-        .padding(28)
-        .frame(width: 540)
+        .padding(24)
+        .frame(width: 520)
         .onAppear {
-            executablePath = store.codexPath
-            claudeExecutablePath = store.claudePath
-            geminiExecutablePath = store.geminiPath
+            for provider in providers {
+                paths[provider] = store.executablePath(for: provider)
+            }
         }
         .onExitCommand { dismiss() }
     }
 
     private func detail(symbol: String, title: String, text: String) -> some View {
-        HStack(alignment: .top, spacing: 11) {
+        HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .light))
+                .font(.system(size: 16, weight: .light))
                 .foregroundStyle(.secondary)
-                .frame(width: 23, height: 22)
-            VStack(alignment: .leading, spacing: 4) {
+                .frame(width: 22, height: 20)
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.system(size: 12, weight: .medium))
                 Text(text).font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -103,8 +104,13 @@ struct CodexUsageViewerSettingsView: View {
         }
     }
 
-    private func connection(provider: AccountProvider, path: Binding<String>, available: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func connection(provider: AccountProvider) -> some View {
+        let binding = Binding(
+            get: { paths[provider] ?? "" },
+            set: { paths[provider] = $0 }
+        )
+        let available = store.isAvailable(provider)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 HStack(spacing: 7) {
                     CodexUsageViewerProviderMark(provider: provider)
@@ -119,23 +125,23 @@ struct CodexUsageViewerSettingsView: View {
                     .foregroundStyle(available ? CodexUsageViewerPalette.mint : .orange)
             }
             HStack {
-                TextField(provider == .gemini ? "Automatic detection (agy)" : "Automatic detection", text: path)
+                TextField(provider == .gemini ? "Automatic detection (agy)" : "Automatic detection", text: binding)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("\(provider.displayName) executable path")
                     .accessibilityIdentifier(executableIdentifier(for: provider))
-                    .onSubmit { applyPath(path.wrappedValue, provider: provider) }
+                    .onSubmit { store.setExecutablePath(binding.wrappedValue, for: provider) }
                 Button("Choose…") { chooseExecutable(provider: provider) }
             }
             HStack {
                 Button("Use automatic detection") {
-                    path.wrappedValue = ""
-                    applyPath("", provider: provider)
+                    paths[provider] = ""
+                    store.setExecutablePath("", for: provider)
                 }
                 .buttonStyle(.link)
                 .font(.system(size: 11))
                 Spacer()
-                if path.wrappedValue != storedPath(for: provider) {
-                    Button("Apply") { applyPath(path.wrappedValue, provider: provider) }
+                if binding.wrappedValue != store.executablePath(for: provider) {
+                    Button("Apply") { store.setExecutablePath(binding.wrappedValue, for: provider) }
                         .buttonStyle(.glass)
                 }
             }
@@ -150,22 +156,6 @@ struct CodexUsageViewerSettingsView: View {
         }
     }
 
-    private func storedPath(for provider: AccountProvider) -> String {
-        switch provider {
-        case .codex: return store.codexPath
-        case .claude: return store.claudePath
-        case .gemini: return store.geminiPath
-        }
-    }
-
-    private func applyPath(_ path: String, provider: AccountProvider) {
-        switch provider {
-        case .codex: store.codexPath = path
-        case .claude: store.claudePath = path
-        case .gemini: store.geminiPath = path
-        }
-    }
-
     private func chooseExecutable(provider: AccountProvider) {
         let panel = NSOpenPanel()
         panel.title = "Choose the \(provider.displayName) executable"
@@ -175,12 +165,8 @@ struct CodexUsageViewerSettingsView: View {
         panel.showsHiddenFiles = true
         panel.prompt = "Choose"
         if panel.runModal() == .OK, let url = panel.url {
-            switch provider {
-            case .codex: executablePath = url.path
-            case .claude: claudeExecutablePath = url.path
-            case .gemini: geminiExecutablePath = url.path
-            }
-            applyPath(url.path, provider: provider)
+            paths[provider] = url.path
+            store.setExecutablePath(url.path, for: provider)
         }
     }
 }

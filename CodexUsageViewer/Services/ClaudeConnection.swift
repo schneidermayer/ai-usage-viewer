@@ -16,8 +16,8 @@ final class ClaudeConnection: CodexAccountConnection {
     private let loadCredential: ((URL) async throws -> ClaudeOAuthCredential?)?
     private let fetchUsage: ((URLRequest) async throws -> (Data, HTTPURLResponse))?
     private let localConfigDirectory: URL?
-    private var processes: [UUID: ClaudeProcess] = [:]
-    private var loginProcess: ClaudeProcess?
+    private var processes: [UUID: ManagedProcess] = [:]
+    private var loginProcess: ManagedProcess?
     private var loginID: String?
     private var loginState: String?
     private var loginCodeSubmitted = false
@@ -260,57 +260,30 @@ final class ClaudeConnection: CodexAccountConnection {
         guard CodexUsageViewerConstants.accountIDs.contains(accountID) else { throw ClaudeConnectionError.invalidAccount }
         let directory = accountRoot.appendingPathComponent(accountID, isDirectory: true)
         for path in [accountRoot.deletingLastPathComponent(), accountRoot, directory] {
-            let manager = FileManager.default
-            if manager.fileExists(atPath: path.path) {
-                guard try manager.attributesOfItem(atPath: path.path)[.type] as? FileAttributeType == .typeDirectory else {
-                    throw ClaudeConnectionError.invalidAccount
-                }
-            } else {
-                try manager.createDirectory(at: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            }
-            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
+            try ProcessSupport.preparePrivateDirectory(path, error: ClaudeConnectionError.invalidAccount)
         }
         return directory
     }
 
-    private func start(_ arguments: [String], executable: URL? = nil, extraEnvironment: [String: String] = [:]) throws -> ClaudeProcess {
+    private func start(_ arguments: [String], executable: URL? = nil, extraEnvironment: [String: String] = [:]) throws -> ManagedProcess {
         if localConfigDirectory != nil {
             guard arguments == ["auth", "status", "--json"], executable == nil, extraEnvironment.isEmpty else {
                 throw ClaudeConnectionError.readOnly
             }
         }
         let directory = try localConfigDirectory ?? prepareDirectory()
-        let target = executable ?? executableURL
-        let child = Process()
-        var args = arguments
-        child.executableURL = target
-        let sharedGroup = CodexConnection.workerLauncherURL != nil
-        if let launcher = CodexConnection.workerLauncherURL {
-            child.executableURL = launcher
-            args = ["--codex-worker", String(getpid()), String(getpgrp()), target.path] + args
-        }
-        child.arguments = args
-        child.currentDirectoryURL = directory
-        child.environment = (localConfigDirectory == nil
+        let environment = (localConfigDirectory == nil
             ? Self.isolatedEnvironment(executableURL: executableURL, accountDirectory: directory)
             : Self.localIdentityEnvironment(executableURL: executableURL))
             .merging(extraEnvironment) { _, new in new }
-        let stdin = Pipe(), stdout = Pipe()
-        child.standardInput = stdin
-        child.standardOutput = stdout
-        child.standardError = FileHandle.nullDevice
-        let captured = ClaudeProcess(process: child, input: stdin.fileHandleForWriting,
-                                     output: stdout.fileHandleForReading, sharesHelperGroup: sharedGroup)
-        // A browser callback can finish while a manual code is being submitted.
-        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        stdout.fileHandleForReading.readabilityHandler = { [weak captured] handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil }
-            Task { @MainActor [weak captured] in captured?.append(data) }
-        }
+        let captured = try ProcessSupport.spawnManaged(
+            executable: executable ?? executableURL,
+            arguments: arguments,
+            directory: directory,
+            environment: environment,
+            unavailableError: ClaudeConnectionError.unavailable
+        )
         processes[captured.id] = captured
-        do { try child.run() }
-        catch { cleanup(captured); throw ClaudeConnectionError.unavailable }
         return captured
     }
 
@@ -320,7 +293,7 @@ final class ClaudeConnection: CodexAccountConnection {
         return try await wait(process, timeout: requestTimeout)
     }
 
-    private func wait(_ process: ClaudeProcess, timeout: TimeInterval) async throws -> (data: Data, status: Int32) {
+    private func wait(_ process: ManagedProcess, timeout: TimeInterval) async throws -> (data: Data, status: Int32) {
         let attempt = generation, deadline = Date().addingTimeInterval(timeout)
         while process.process.isRunning {
             try ensureCurrent(attempt)
@@ -337,7 +310,7 @@ final class ClaudeConnection: CodexAccountConnection {
         return (process.data, process.process.terminationStatus)
     }
 
-    private func cleanup(_ process: ClaudeProcess) {
+    private func cleanup(_ process: ManagedProcess) {
         processes.removeValue(forKey: process.id)
         process.close()
     }
@@ -407,7 +380,7 @@ final class ClaudeConnection: CodexAccountConnection {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
-        let session = URLSession(configuration: configuration, delegate: ClaudeNoRedirects(), delegateQueue: nil)
+        let session = URLSession(configuration: configuration, delegate: ProcessSupport.NoRedirectsDelegate(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {
             let (data, response) = try await session.data(for: request)
@@ -447,11 +420,7 @@ final class ClaudeConnection: CodexAccountConnection {
     static func removeCredentials(accountID: String) throws {
         guard CodexUsageViewerConstants.accountIDs.contains(accountID) else { throw ClaudeConnectionError.invalidAccount }
         let directory = accountRoot.appendingPathComponent(accountID, isDirectory: true)
-        for parent in [accountRoot.deletingLastPathComponent(), accountRoot] where FileManager.default.fileExists(atPath: parent.path) {
-            guard try FileManager.default.attributesOfItem(atPath: parent.path)[.type] as? FileAttributeType == .typeDirectory else {
-                throw ClaudeConnectionError.invalidAccount
-            }
-        }
+        try ProcessSupport.validateParentDirectories(of: accountRoot, error: ClaudeConnectionError.invalidAccount)
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: keychainService(for: directory),
                                     kSecAttrAccount as String: keychainAccount]
@@ -474,12 +443,7 @@ final class ClaudeConnection: CodexAccountConnection {
         environment["CLAUDE_CODE_SAFE_MODE"] = "1"
         environment["BROWSER"] = "/usr/bin/true"
         environment["NO_COLOR"] = "1"
-        let paths = [executableURL.deletingLastPathComponent().path,
-                     executableURL.resolvingSymlinksInPath().deletingLastPathComponent().path,
-                     "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-            + (inherited["PATH"] ?? "").split(separator: ":").map(String.init)
-        var seen = Set<String>()
-        environment["PATH"] = paths.filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: ":")
+        environment["PATH"] = ProcessSupport.pathEnvironment(executableURL: executableURL, inherited: inherited)
         return environment
     }
 
@@ -499,24 +463,17 @@ final class ClaudeConnection: CodexAccountConnection {
     }
 
     static func locateExecutable(override: String?, environment: [String: String], userDirectory: URL) -> URL? {
-        func candidate(_ path: String) -> URL? {
-            let expanded = NSString(string: path).expandingTildeInPath
-            var directory: ObjCBool = false
-            guard expanded.hasPrefix("/"), FileManager.default.fileExists(atPath: expanded, isDirectory: &directory),
-                  !directory.boolValue, FileManager.default.isExecutableFile(atPath: expanded) else { return nil }
-            return URL(fileURLWithPath: expanded)
-        }
         if let override, !override.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return candidate(override.trimmingCharacters(in: .whitespacesAndNewlines))
+            return ProcessSupport.executableURL(at: override.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         let paths = (environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/claude" }
             + [userDirectory.appendingPathComponent(".local/bin/claude").path, "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
                userDirectory.appendingPathComponent(".npm-global/bin/claude").path]
-        if let found = paths.lazy.compactMap(candidate).first { return found }
+        if let found = paths.lazy.compactMap(ProcessSupport.executableURL).first { return found }
         let versions = userDirectory.appendingPathComponent(".nvm/versions/node", isDirectory: true)
         let installed = (try? FileManager.default.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil)) ?? []
         return installed.sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedDescending }
-            .lazy.compactMap { candidate($0.appendingPathComponent("bin/claude").path) }.first
+            .lazy.compactMap { ProcessSupport.executableURL(at: $0.appendingPathComponent("bin/claude").path) }.first
     }
 
     static func validatedLoginURL(_ value: String) -> URL? {
@@ -528,17 +485,11 @@ final class ClaudeConnection: CodexAccountConnection {
     }
 
     static func loginURL(in data: Data) -> URL? {
-        guard let text = String(data: data, encoding: .utf8),
-              // A URL is complete only after its whitespace or terminal-escape delimiter arrives.
-              // Accepting a match at the end of a pipe chunk can truncate OAuth state or PKCE fields.
-              let expression = try? NSRegularExpression(pattern: #"https://[^\s\x00-\x1f<>\"']+(?=[\s\x00-\x1f<>\"'])"#) else { return nil }
-        let range = NSRange(text.startIndex..., in: text)
-        return expression.matches(in: text, range: range).lazy.compactMap { match -> URL? in
-            guard let range = Range(match.range, in: text) else { return nil }
-            guard let url = validatedLoginURL(String(text[range])),
+        ProcessSupport.firstHTTPSURL(in: data) { candidate in
+            guard let url = validatedLoginURL(candidate),
                   ["/oauth/authorize", "/cai/oauth/authorize"].contains(url.path) else { return nil }
             return url
-        }.first
+        }
     }
 }
 
@@ -613,13 +564,8 @@ enum ClaudeUsageParser {
         }
         let extras = try? JSONDecoder().decode(Extras.self, from: data)
         func timestamp(_ string: String) throws -> Int {
-            let format = ISO8601DateFormatter()
-            format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            guard let date = format.date(from: string) ?? ISO8601DateFormatter().date(from: string),
-                  date.timeIntervalSince1970 >= 0, date.timeIntervalSince1970 < Double(Int.max) else {
-                throw ClaudeConnectionError.invalidResponse
-            }
-            return Int(date.timeIntervalSince1970)
+            guard let value = ProcessSupport.parseISO8601Timestamp(string) else { throw ClaudeConnectionError.invalidResponse }
+            return value
         }
         func window(_ value: Window?, minutes: Int) throws -> QuotaWindow? {
             guard let value else { return nil }
@@ -674,53 +620,5 @@ enum ClaudeConnectionError: LocalizedError, Equatable {
         case .logoutFailed: return "Claude could not disconnect this account. Try again."
         case .http(let code): return "Claude usage is unavailable (\(code)). Try refreshing later."
         }
-    }
-}
-
-private final class ClaudeNoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
-@MainActor
-private final class ClaudeProcess {
-    let id = UUID()
-    let process: Process
-    let input: FileHandle
-    let output: FileHandle
-    let sharesHelperGroup: Bool
-    var data = Data()
-    var overflow = false
-
-    init(process: Process, input: FileHandle, output: FileHandle, sharesHelperGroup: Bool) {
-        self.process = process; self.input = input; self.output = output; self.sharesHelperGroup = sharesHelperGroup
-    }
-    func append(_ chunk: Data) {
-        guard !overflow else { return }
-        guard data.count + chunk.count <= 1_048_576 else { overflow = true; data.removeAll(); return }
-        data.append(chunk)
-    }
-    func close() {
-        output.readabilityHandler = nil
-        try? input.close(); try? output.close()
-        Self.terminate(process, sharesHelperGroup: sharesHelperGroup)
-        data.removeAll()
-    }
-    private nonisolated static func terminate(_ process: Process, sharesHelperGroup: Bool) {
-        guard process.isRunning else { return }
-        let pid = process.processIdentifier
-        let group = !sharesHelperGroup && getpgid(pid) == pid
-        _ = kill(group ? -pid : pid, SIGTERM)
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
-            guard process.isRunning else { return }
-            _ = kill(group && getpgid(pid) == pid ? -pid : pid, SIGKILL)
-        }
-    }
-    deinit {
-        output.readabilityHandler = nil
-        try? input.close(); try? output.close()
-        Self.terminate(process, sharesHelperGroup: sharesHelperGroup)
     }
 }

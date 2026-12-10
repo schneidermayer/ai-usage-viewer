@@ -45,7 +45,10 @@ struct ConnectionSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 9) {
-                CodexUsageViewerEyebrow(text: "NEW \(provider.displayName.uppercased()) CONNECTION")
+                Text("NEW \(provider.displayName.uppercased()) CONNECTION")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .tracking(1.8)
+                    .foregroundStyle(.secondary)
                 Text("Bring \(store.login?.accountName ?? "your account") into view.")
                     .font(.system(size: 27, weight: .semibold))
                     .tracking(-0.8)

@@ -50,12 +50,13 @@ enum CodexUsageViewerMain {
 struct CodexUsageViewerApp: App {
     @NSApplicationDelegateAdaptor(CodexUsageViewerAppDelegate.self) private var appDelegate
     @StateObject private var store = CodexUsageViewerStore()
+    @StateObject private var mediaStore = MediaServiceStore()
     @StateObject private var updateChecker = GitHubUpdateChecker()
     @State private var showsUpdateResult = false
 
     var body: some Scene {
         Window("AI Usage Viewer", id: "dashboard") {
-            DashboardHost(store: store)
+            DashboardHost(store: store, mediaStore: mediaStore)
                 .environmentObject(updateChecker)
                 .onAppear { appDelegate.store = store }
                 .task { await updateChecker.check() }
@@ -68,7 +69,7 @@ struct CodexUsageViewerApp: App {
                     Text(updateChecker.state.message)
                 }
         }
-        .defaultSize(width: 1040, height: 720)
+        .defaultSize(width: 1040, height: 690)
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
         .commands {
@@ -90,9 +91,15 @@ struct CodexUsageViewerApp: App {
                 .disabled(updateChecker.state == .checking)
             }
             CommandGroup(after: .newItem) {
-                Button("Refresh Usage") { Task { await store.refresh() } }
+                Button("Refresh Usage") {
+                    Task {
+                        async let coding: Void = store.refresh()
+                        async let media: Void = mediaStore.refreshAll()
+                        _ = await (coding, media)
+                    }
+                }
                     .keyboardShortcut("r")
-                    .disabled(store.isRefreshing || store.isDemo)
+                    .disabled(store.isRefreshing || mediaStore.isRefreshing || store.isDemo)
             }
         }
 
@@ -105,10 +112,11 @@ struct CodexUsageViewerApp: App {
 
 private struct DashboardHost: View {
     @ObservedObject var store: CodexUsageViewerStore
+    @ObservedObject var mediaStore: MediaServiceStore
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        DashboardView(store: store)
-            .frame(minWidth: 900, minHeight: 620)
+        DashboardView(store: store, mediaStore: mediaStore)
+            .frame(minWidth: 860, minHeight: 560)
             .onAppear { store.openDashboardAction = { openWindow(id: "dashboard") } }
             .onOpenURL { _ in store.openDashboard() }
     }

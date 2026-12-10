@@ -28,17 +28,9 @@ final class BackgroundHelperService: NSObject, BackgroundHelperProtocol {
             case .addAccount(let provider): await store.addAccount(provider: provider)
             case .removeAccount(let accountID): await store.removeAccount(accountID)
             case .setProvider(let accountID, let provider): await store.setProvider(provider, for: accountID)
-            case .setExecutable(let path):
+            case .setExecutable(let provider, let path):
                 guard path.utf8.count <= 4_096 else { reply(Data()); return }
-                store.codexPath = path
-                requestRefresh()
-            case .setClaudeExecutable(let path):
-                guard path.utf8.count <= 4_096 else { reply(Data()); return }
-                store.claudePath = path
-                requestRefresh()
-            case .setGeminiExecutable(let path):
-                guard path.utf8.count <= 4_096 else { reply(Data()); return }
-                store.geminiPath = path
+                store.setExecutablePath(path, for: provider)
                 requestRefresh()
             }
             reply((try? JSONEncoder().encode(store.backgroundState)) ?? Data())

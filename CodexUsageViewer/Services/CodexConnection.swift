@@ -130,11 +130,7 @@ final class CodexConnection: CodexAccountConnection {
         let manager = FileManager.default
         let root = manager.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/CodexUsageViewer/Accounts", isDirectory: true)
-        for parent in [root.deletingLastPathComponent(), root] where manager.fileExists(atPath: parent.path) {
-            guard try manager.attributesOfItem(atPath: parent.path)[.type] as? FileAttributeType == .typeDirectory else {
-                throw CodexConnectionError.invalidAccount
-            }
-        }
+        try ProcessSupport.validateParentDirectories(of: root, error: CodexConnectionError.invalidAccount)
         let directory = root.appendingPathComponent(accountID, isDirectory: true)
         if manager.fileExists(atPath: directory.path) { try manager.removeItem(at: directory) }
     }
@@ -254,7 +250,7 @@ final class CodexConnection: CodexAccountConnection {
 
     deinit {
         output?.readabilityHandler = nil
-        if let process { Self.terminate(process, sharesHelperGroup: processUsesHelperGroup) }
+        if let process { ProcessSupport.terminate(process, sharesHelperGroup: processUsesHelperGroup) }
         try? input?.close()
         try? output?.close()
     }
@@ -296,9 +292,9 @@ final class CodexConnection: CodexAccountConnection {
         } else {
             guard CodexUsageViewerConstants.accountIDs.contains(accountID) else { throw CodexConnectionError.invalidAccount }
             folder = accountRoot.appendingPathComponent(accountID, isDirectory: true)
-            try Self.prepareDirectory(accountRoot.deletingLastPathComponent())
-            try Self.prepareDirectory(accountRoot)
-            try Self.prepareDirectory(folder)
+            for dir in [accountRoot.deletingLastPathComponent(), accountRoot, folder] {
+                try ProcessSupport.preparePrivateDirectory(dir, error: CodexConnectionError.invalidAccount)
+            }
         }
         generation = UUID()
         let currentGeneration = generation
@@ -309,15 +305,9 @@ final class CodexConnection: CodexAccountConnection {
         let child = Process()
         let stdin = Pipe()
         let stdout = Pipe()
-        child.executableURL = executableURL
-        child.arguments = ["app-server", "--listen", "stdio://"]
-        if !localIdentityOnly { child.arguments?.append(contentsOf: ["-c", "cli_auth_credentials_store=\"file\""]) }
-        processUsesHelperGroup = Self.workerLauncherURL != nil
-        if let launcher = Self.workerLauncherURL {
-            child.executableURL = launcher
-            child.arguments = ["--codex-worker", String(getpid()), String(getpgrp()), executableURL.path]
-                + (child.arguments ?? [])
-        }
+        var args = ["app-server", "--listen", "stdio://"]
+        if !localIdentityOnly { args.append(contentsOf: ["-c", "cli_auth_credentials_store=\"file\""]) }
+        processUsesHelperGroup = ProcessSupport.configureWorkerLaunch(child, executable: executableURL, arguments: args)
         child.currentDirectoryURL = folder
         child.environment = Self.isolatedEnvironment(executableURL: executableURL, accountDirectory: folder)
         child.standardInput = stdin
@@ -452,7 +442,7 @@ final class CodexConnection: CodexAccountConnection {
         process = nil
         processUsesHelperGroup = false
         child?.terminationHandler = nil
-        if let child { Self.terminate(child, sharesHelperGroup: sharesHelperGroup) }
+        if let child { ProcessSupport.terminate(child, sharesHelperGroup: sharesHelperGroup) }
         try? input?.close()
         try? output?.close()
         input = nil
@@ -462,41 +452,8 @@ final class CodexConnection: CodexAccountConnection {
         loginOutcomes.removeAll()
     }
 
-    private nonisolated static func terminate(_ child: Process, sharesHelperGroup: Bool) {
-        guard child.isRunning else { return }
-        let pid = child.processIdentifier
-        // The helper's group includes other accounts; npm forwards SIGTERM to its child.
-        if sharesHelperGroup {
-            _ = kill(pid, SIGTERM)
-        } else if getpgid(pid) == pid {
-            _ = kill(-pid, SIGTERM)
-        } else {
-            _ = kill(pid, SIGTERM)
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
-            // Retain Process for reaping; escalate only while it is running.
-            guard child.isRunning else { return }
-            if !sharesHelperGroup, getpgid(pid) == pid {
-                _ = kill(-pid, SIGKILL)
-            } else {
-                _ = kill(pid, SIGKILL)
-            }
-        }
-    }
-
     private static func nanoseconds(_ seconds: TimeInterval) -> UInt64 {
         UInt64(max(0.001, min(seconds, 86_400)) * 1_000_000_000)
-    }
-
-    private static func prepareDirectory(_ url: URL) throws {
-        let manager = FileManager.default
-        if manager.fileExists(atPath: url.path) {
-            let attributes = try manager.attributesOfItem(atPath: url.path)
-            guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw CodexConnectionError.invalidAccount }
-        } else {
-            try manager.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        }
-        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
 
     static func isolatedEnvironment(executableURL: URL, accountDirectory: URL, inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
@@ -507,12 +464,7 @@ final class CodexConnection: CodexAccountConnection {
         }
         environment["CODEX_HOME"] = accountDirectory.path
         // GUI launches have a minimal PATH. Keep the npm wrapper's sibling node first.
-        let paths = [executableURL.deletingLastPathComponent().path,
-                     executableURL.resolvingSymlinksInPath().deletingLastPathComponent().path,
-                     "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-            + (inherited["PATH"] ?? "").split(separator: ":").map(String.init)
-        var seen = Set<String>()
-        environment["PATH"] = paths.filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: ":")
+        environment["PATH"] = ProcessSupport.pathEnvironment(executableURL: executableURL, inherited: inherited)
         environment["NO_COLOR"] = "1"
         return environment
     }
@@ -538,11 +490,7 @@ final class CodexConnection: CodexAccountConnection {
     static func locateExecutable(override: String?, environment: [String: String], userDirectory: URL, standardPaths: [String]) -> URL? {
         let manager = FileManager.default
         func executable(_ path: String) -> URL? {
-            let expanded = NSString(string: path).expandingTildeInPath
-            var isDirectory: ObjCBool = false
-            guard expanded.hasPrefix("/"), manager.fileExists(atPath: expanded, isDirectory: &isDirectory),
-                  !isDirectory.boolValue, manager.isExecutableFile(atPath: expanded) else { return nil }
-            let url = URL(fileURLWithPath: expanded)
+            guard let url = ProcessSupport.executableURL(at: path) else { return nil }
             let resolved = url.resolvingSymlinksInPath()
             if let root = managedPackageRoot(for: resolved) {
                 // An npm entrypoint can survive after macOS removes its native binary.

@@ -36,8 +36,8 @@ final class BackgroundIPCTests: XCTestCase {
         defer { client.shutdown() }
         let commands: [BackgroundCommand] = [
             .state, .refresh, .connect(accountID: "account-2"), .cancelLogin,
-            .disconnect(accountID: "account-3"), .setExecutable(path: "/fixture/codex"),
-            .setClaudeExecutable(path: "/fixture/claude"), .setGeminiExecutable(path: "/fixture/agy"),
+            .disconnect(accountID: "account-3"), .setExecutable(provider: .codex, path: "/fixture/codex"),
+            .setExecutable(provider: .claude, path: "/fixture/claude"), .setExecutable(provider: .gemini, path: "/fixture/agy"),
             .addAccount(provider: .claude), .addAccount(provider: .gemini),
             .removeAccount(accountID: "account-2"), .setProvider(accountID: "account-1", provider: .gemini),
             .submitLoginCode(accountID: "account-2", loginID: "fixture-login", code: "synthetic-code#fixture-state")

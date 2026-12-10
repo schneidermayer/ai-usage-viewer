@@ -313,7 +313,6 @@ struct RenderWidgets {
             ("one-gemini", singleGemini),
             ("three-gemini", threeGemini),
             ("gemini-local-match", geminiLocalMatch),
-            ("one-codex", oneCodex),
             ("session-only", sessionOnly),
             ("independent-resets", independentResets),
             ("dual-extremes", dualExtremes),

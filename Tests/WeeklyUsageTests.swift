@@ -25,15 +25,14 @@ final class WeeklyUsageTests: XCTestCase {
     }
 
     func testResetProgressMeasuresTimeNotUsageAndUsesNumericCountdown() throws {
-        let progress = try XCTUnwrap(WeeklyResetProgress(window: weekly(), at: now))
+        let progress = try XCTUnwrap(QuotaResetProgress(window: weekly(), at: now))
         XCTAssertEqual(progress.fractionRemaining, 0.5, accuracy: 0.000_001)
         XCTAssertEqual(progress.countdown, "3d 12h")
-        XCTAssertEqual(WeeklyResetProgress(window: weekly(seconds: 66_600), at: now)?.countdown, "18h 30m")
-        XCTAssertEqual(WeeklyResetProgress(window: weekly(seconds: 119), at: now)?.countdown, "1m")
-        XCTAssertEqual(WeeklyResetProgress(window: weekly(seconds: 59), at: now)?.countdown, "<1m")
-        XCTAssertEqual(WeeklyResetProgress(window: weekly(seconds: 700_000), at: now)?.fractionRemaining, 1)
-        XCTAssertNil(WeeklyResetProgress(window: weekly(seconds: 0), at: now))
-        XCTAssertNil(WeeklyResetProgress(window: QuotaWindow(usedPercent: 20, windowDurationMins: 300, resetsAt: 1_900_000_100), at: now))
+        XCTAssertEqual(QuotaResetProgress(window: weekly(seconds: 66_600), at: now)?.countdown, "18h 30m")
+        XCTAssertEqual(QuotaResetProgress(window: weekly(seconds: 119), at: now)?.countdown, "1m")
+        XCTAssertEqual(QuotaResetProgress(window: weekly(seconds: 59), at: now)?.countdown, "<1m")
+        XCTAssertEqual(QuotaResetProgress(window: weekly(seconds: 700_000), at: now)?.fractionRemaining, 1)
+        XCTAssertNil(QuotaResetProgress(window: weekly(seconds: 0), at: now))
     }
 
     func testStaleSignedOutMissingAndElapsedRemainUnknown() {
@@ -59,7 +58,6 @@ final class WeeklyUsageTests: XCTestCase {
         let progress = try XCTUnwrap(QuotaResetProgress(window: window, at: now))
         XCTAssertEqual(progress.fractionRemaining, 0.5, accuracy: 0.000_001)
         XCTAssertEqual(progress.countdown, "2h 30m")
-        XCTAssertNil(WeeklyResetProgress(window: window, at: now))
         window.windowDurationMins = nil
         XCTAssertNil(QuotaResetProgress(window: window, at: now))
         window.windowDurationMins = 0
@@ -76,7 +74,7 @@ final class WeeklyUsageTests: XCTestCase {
         window.resetsAt = nil
         let value = account(primary: window, secondary: nil)
         XCTAssertEqual(value.weeklyUsage(at: now).window?.remainingPercent, 58)
-        XCTAssertNil(WeeklyResetProgress(window: window, at: now))
+        XCTAssertNil(QuotaResetProgress(window: window, at: now))
     }
 
     func testBothLimitsUseTheirDurationsAcrossProvidersAndSlots() {

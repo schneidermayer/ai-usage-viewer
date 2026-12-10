@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "FDCEC3ED5BFC6F2FE7468890"
+               BlueprintIdentifier = "9B89C3D8E57A3D9A25BF88B6"
                BuildableName = "CodexUsageViewer.app"
                BlueprintName = "CodexUsageViewer"
                ReferencedContainer = "container:CodexUsageViewer.xcodeproj">
@@ -36,7 +36,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "FDCEC3ED5BFC6F2FE7468890"
+            BlueprintIdentifier = "9B89C3D8E57A3D9A25BF88B6"
             BuildableName = "CodexUsageViewer.app"
             BlueprintName = "CodexUsageViewer"
             ReferencedContainer = "container:CodexUsageViewer.xcodeproj">
@@ -53,7 +53,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "FDCEC3ED5BFC6F2FE7468890"
+            BlueprintIdentifier = "9B89C3D8E57A3D9A25BF88B6"
             BuildableName = "CodexUsageViewer.app"
             BlueprintName = "CodexUsageViewer"
             ReferencedContainer = "container:CodexUsageViewer.xcodeproj">

@@ -168,7 +168,13 @@ struct CodexUsageViewerWidgetContent: View {
         .padding(.horizontal, 3)
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { smallUsageFill(remaining: state.window?.remainingPercent, color: color) }
+        .background {
+            QuotaFillBackground(
+                remaining: state.window?.remainingPercent, accent: color,
+                vertical: true, cornerRadius: 9, darkTrackOpacity: 0.045,
+                lightTrackOpacity: 0.05, lightFillOpacity: 0.12, widgetAccentable: true
+            )
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(description). \(resetDescription)")
         .help("\(description). \(resetDescription)")
@@ -231,7 +237,13 @@ struct CodexUsageViewerWidgetContent: View {
         .padding(.vertical, 3)
         .padding(.top, compact ? 0 : 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { usageFill(remaining: state.window?.remainingPercent, color: color) }
+        .background {
+            QuotaFillBackground(
+                remaining: state.window?.remainingPercent, accent: color,
+                vertical: false, cornerRadius: 9, darkTrackOpacity: 0.055,
+                lightTrackOpacity: 0.05, lightFillOpacity: 0.12, widgetAccentable: true
+            )
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(description). \(resetDescription)")
         .help("\(description). \(resetDescription)")
@@ -248,50 +260,6 @@ struct CodexUsageViewerWidgetContent: View {
             .minimumScaleFactor(0.7)
             .foregroundStyle(state.window == nil ? Color.secondary : color)
             .widgetAccentable()
-    }
-
-    private func usageFill(remaining: Int?, color: Color) -> some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                color.opacity(colorScheme == .dark ? 0.055 : 0.05)
-                if let remaining, remaining > 0 {
-                    color.opacity(colorScheme == .dark ? 0.14 : 0.12)
-                        .frame(width: geometry.size.width * CGFloat(remaining) / 100)
-                        .overlay(alignment: .trailing) {
-                            if remaining < 100 {
-                                color.opacity(colorScheme == .dark ? 0.24 : 0.18)
-                                    .frame(width: 0.5)
-                            }
-                        }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .widgetAccentable()
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private func smallUsageFill(remaining: Int?, color: Color) -> some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .bottom) {
-                color.opacity(colorScheme == .dark ? 0.045 : 0.05)
-                if let remaining, remaining > 0 {
-                    color.opacity(colorScheme == .dark ? 0.14 : 0.12)
-                        .frame(height: geometry.size.height * CGFloat(remaining) / 100)
-                        .overlay(alignment: .top) {
-                            if remaining < 100 {
-                                color.opacity(colorScheme == .dark ? 0.24 : 0.18)
-                                    .frame(height: 0.5)
-                            }
-                        }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .widgetAccentable()
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private func widgetName(_ account: AccountSnapshot) -> String {

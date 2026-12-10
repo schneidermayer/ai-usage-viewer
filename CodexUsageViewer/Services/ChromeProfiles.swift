@@ -42,7 +42,8 @@ struct ChromeProfile: Identifiable, Equatable, Sendable {
             throw ChromeProfileError.invalidProfile
         }
         guard CodexConnection.validatedLoginURL(url.absoluteString) != nil
-                || ClaudeConnection.validatedLoginURL(url.absoluteString) != nil else { throw ChromeProfileError.invalidURL }
+                || ClaudeConnection.validatedLoginURL(url.absoluteString) != nil
+                || GeminiConnection.validatedLoginURL(url.absoluteString) != nil else { throw ChromeProfileError.invalidURL }
         guard let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
             throw ChromeProfileError.notInstalled
         }

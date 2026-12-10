@@ -14,8 +14,8 @@ final class GeminiConnection: CodexAccountConnection {
     private let loginTimeout: TimeInterval
     private let localUserDirectory: URL?
     private let keychainPassphrase: ((String) throws -> Data)?
-    private var processes: [UUID: GeminiProcess] = [:]
-    private var loginProcess: GeminiProcess?
+    private var processes: [UUID: ManagedProcess] = [:]
+    private var loginProcess: ManagedProcess?
     private var loginID: String?
     private var loginState: String?
     private var loginCodeSubmitted = false
@@ -313,15 +313,7 @@ final class GeminiConnection: CodexAccountConnection {
         guard CodexUsageViewerConstants.accountIDs.contains(accountID) else { throw GeminiConnectionError.invalidAccount }
         let directory = accountRoot.appendingPathComponent(accountID, isDirectory: true)
         for path in [accountRoot.deletingLastPathComponent(), accountRoot, directory] {
-            let manager = FileManager.default
-            if manager.fileExists(atPath: path.path) {
-                guard try manager.attributesOfItem(atPath: path.path)[.type] as? FileAttributeType == .typeDirectory else {
-                    throw GeminiConnectionError.invalidAccount
-                }
-            } else {
-                try manager.createDirectory(at: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            }
-            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
+            try ProcessSupport.preparePrivateDirectory(path, error: GeminiConnectionError.invalidAccount)
         }
         return directory
     }
@@ -426,74 +418,39 @@ final class GeminiConnection: CodexAccountConnection {
     }
 
     private func runSystemUtility(_ executable: URL, arguments: [String], directory: URL) async throws -> (data: Data, status: Int32) {
-        let child = Process()
-        var args = arguments
-        child.executableURL = executable
-        let sharedGroup = CodexConnection.workerLauncherURL != nil
-        if let launcher = CodexConnection.workerLauncherURL {
-            child.executableURL = launcher
-            args = ["--codex-worker", String(getpid()), String(getpgrp()), executable.path] + args
-        }
-        child.arguments = args
-        child.currentDirectoryURL = directory
-        child.environment = Self.isolatedEnvironment(executableURL: executableURL, accountDirectory: directory)
-        let stdin = Pipe(), stdout = Pipe()
-        child.standardInput = stdin
-        child.standardOutput = stdout
-        child.standardError = FileHandle.nullDevice
-        let captured = GeminiProcess(process: child, input: stdin.fileHandleForWriting,
-                                     output: stdout.fileHandleForReading, sharesHelperGroup: sharedGroup)
-        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        stdout.fileHandleForReading.readabilityHandler = { [weak captured] handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil }
-            Task { @MainActor [weak captured] in captured?.append(data) }
-        }
-        processes[captured.id] = captured
-        do { try child.run() }
-        catch { cleanup(captured); throw GeminiConnectionError.keychainUnavailable }
+        let captured = try start(arguments, executable: executable, directory: directory, unavailableError: GeminiConnectionError.keychainUnavailable)
         defer { cleanup(captured) }
         return try await wait(captured, timeout: requestTimeout)
     }
 
-    private func start(_ arguments: [String], directory: URL, combineStdErr: Bool = false) throws -> GeminiProcess {
+    private func start(
+        _ arguments: [String],
+        executable: URL? = nil,
+        directory: URL,
+        combineStdErr: Bool = false,
+        unavailableError: Error = GeminiConnectionError.unavailable
+    ) throws -> ManagedProcess {
         if localUserDirectory != nil {
-            guard arguments.first == "acp", !arguments.contains("--login") else {
+            guard executable == nil, arguments.first == "acp", !arguments.contains("--login") else {
                 throw GeminiConnectionError.readOnly
             }
         }
-        let child = Process()
-        var args = arguments
-        child.executableURL = executableURL
-        let sharedGroup = CodexConnection.workerLauncherURL != nil
-        if let launcher = CodexConnection.workerLauncherURL {
-            child.executableURL = launcher
-            args = ["--codex-worker", String(getpid()), String(getpgrp()), executableURL.path] + args
-        }
-        child.arguments = args
-        child.currentDirectoryURL = directory
-        child.environment = localUserDirectory == nil
+        let environment = localUserDirectory == nil
             ? Self.isolatedEnvironment(executableURL: executableURL, accountDirectory: directory)
             : Self.localIdentityEnvironment(executableURL: executableURL, homeDirectory: directory)
-        let stdin = Pipe(), stdout = Pipe()
-        child.standardInput = stdin
-        child.standardOutput = stdout
-        child.standardError = combineStdErr ? stdout : FileHandle.nullDevice
-        let captured = GeminiProcess(process: child, input: stdin.fileHandleForWriting,
-                                     output: stdout.fileHandleForReading, sharesHelperGroup: sharedGroup)
-        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        stdout.fileHandleForReading.readabilityHandler = { [weak captured] handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil }
-            Task { @MainActor [weak captured] in captured?.append(data) }
-        }
+        let captured = try ProcessSupport.spawnManaged(
+            executable: executable ?? executableURL,
+            arguments: arguments,
+            directory: directory,
+            environment: environment,
+            combineStdErr: combineStdErr,
+            unavailableError: unavailableError
+        )
         processes[captured.id] = captured
-        do { try child.run() }
-        catch { cleanup(captured); throw GeminiConnectionError.unavailable }
         return captured
     }
 
-    private func sendRPC(to process: GeminiProcess, message: [String: Any]) throws {
+    private func sendRPC(to process: ManagedProcess, message: [String: Any]) throws {
         guard process.process.isRunning else { throw GeminiConnectionError.stopped }
         var data = try JSONSerialization.data(withJSONObject: message)
         data.append(0x0A)
@@ -501,7 +458,7 @@ final class GeminiConnection: CodexAccountConnection {
         catch { throw GeminiConnectionError.stopped }
     }
 
-    private func waitForRPCResponse(id: Int, on process: GeminiProcess) async throws -> [String: Any] {
+    private func waitForRPCResponse(id: Int, on process: ManagedProcess) async throws -> [String: Any] {
         let attempt = generation, deadline = Date().addingTimeInterval(requestTimeout)
         var framer = CodexRPCFramer()
         var cursor = 0
@@ -547,7 +504,7 @@ final class GeminiConnection: CodexAccountConnection {
         return try await wait(process, timeout: requestTimeout)
     }
 
-    private func wait(_ process: GeminiProcess, timeout: TimeInterval) async throws -> (data: Data, status: Int32) {
+    private func wait(_ process: ManagedProcess, timeout: TimeInterval) async throws -> (data: Data, status: Int32) {
         let attempt = generation, deadline = Date().addingTimeInterval(timeout)
         while process.process.isRunning {
             try ensureCurrent(attempt)
@@ -563,7 +520,7 @@ final class GeminiConnection: CodexAccountConnection {
         return (process.data, process.process.terminationStatus)
     }
 
-    private func cleanup(_ process: GeminiProcess) {
+    private func cleanup(_ process: ManagedProcess) {
         processes.removeValue(forKey: process.id)
         process.close()
     }
@@ -602,11 +559,7 @@ final class GeminiConnection: CodexAccountConnection {
         guard CodexUsageViewerConstants.accountIDs.contains(accountID) else { throw GeminiConnectionError.invalidAccount }
         let manager = FileManager.default
         let directory = accountRoot.appendingPathComponent(accountID, isDirectory: true)
-        for parent in [accountRoot.deletingLastPathComponent(), accountRoot] where manager.fileExists(atPath: parent.path) {
-            guard try manager.attributesOfItem(atPath: parent.path)[.type] as? FileAttributeType == .typeDirectory else {
-                throw GeminiConnectionError.invalidAccount
-            }
-        }
+        try ProcessSupport.validateParentDirectories(of: accountRoot, error: GeminiConnectionError.invalidAccount)
         if manager.fileExists(atPath: directory.path) {
             try manager.removeItem(at: directory)
         }
@@ -641,12 +594,7 @@ final class GeminiConnection: CodexAccountConnection {
         }
         environment["BROWSER"] = "/usr/bin/true"
         environment["NO_COLOR"] = "1"
-        let paths = [executableURL.deletingLastPathComponent().path,
-                     executableURL.resolvingSymlinksInPath().deletingLastPathComponent().path,
-                     "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-            + (inherited["PATH"] ?? "").split(separator: ":").map(String.init)
-        var seen = Set<String>()
-        environment["PATH"] = paths.filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: ":")
+        environment["PATH"] = ProcessSupport.pathEnvironment(executableURL: executableURL, inherited: inherited)
         return environment
     }
 
@@ -656,21 +604,14 @@ final class GeminiConnection: CodexAccountConnection {
     }
 
     static func locateExecutable(override: String?, environment: [String: String], userDirectory: URL) -> URL? {
-        func candidate(_ path: String) -> URL? {
-            let expanded = NSString(string: path).expandingTildeInPath
-            var directory: ObjCBool = false
-            guard expanded.hasPrefix("/"), FileManager.default.fileExists(atPath: expanded, isDirectory: &directory),
-                  !directory.boolValue, FileManager.default.isExecutableFile(atPath: expanded) else { return nil }
-            return URL(fileURLWithPath: expanded)
-        }
         if let override, !override.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return candidate(override.trimmingCharacters(in: .whitespacesAndNewlines))
+            return ProcessSupport.executableURL(at: override.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         let paths = (environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/agy" }
             + [userDirectory.appendingPathComponent(".local/bin/agy").path,
                "/opt/homebrew/bin/agy",
                "/usr/local/bin/agy"]
-        return paths.lazy.compactMap(candidate).first
+        return paths.lazy.compactMap(ProcessSupport.executableURL).first
     }
 
     static func validatedLoginURL(_ value: String) -> URL? {
@@ -685,16 +626,7 @@ final class GeminiConnection: CodexAccountConnection {
     }
 
     static func loginURL(in data: Data) -> URL? {
-        guard let text = String(data: data, encoding: .utf8),
-              // A URL is complete only after its whitespace or terminal-escape delimiter arrives.
-              let expression = try? NSRegularExpression(pattern: #"https://[^\s\x00-\x1f<>\"']+(?=[\s\x00-\x1f<>\"'])"#) else {
-            return nil
-        }
-        let range = NSRange(text.startIndex..., in: text)
-        return expression.matches(in: text, range: range).lazy.compactMap { match -> URL? in
-            guard let range = Range(match.range, in: text) else { return nil }
-            return validatedLoginURL(String(text[range]))
-        }.first
+        ProcessSupport.firstHTTPSURL(in: data, matching: validatedLoginURL)
     }
 }
 
@@ -774,13 +706,8 @@ enum GeminiUsageParser {
         }
 
         func timestamp(_ string: String) throws -> Int {
-            let format = ISO8601DateFormatter()
-            format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            guard let date = format.date(from: string) ?? ISO8601DateFormatter().date(from: string),
-                  date.timeIntervalSince1970 >= 0, date.timeIntervalSince1970 < Double(Int.max) else {
-                throw GeminiConnectionError.invalidResponse
-            }
-            return Int(date.timeIntervalSince1970)
+            guard let value = ProcessSupport.parseISO8601Timestamp(string) else { throw GeminiConnectionError.invalidResponse }
+            return value
         }
 
         func quotaWindow(from bucket: Bucket) throws -> QuotaWindow {
@@ -852,50 +779,5 @@ enum GeminiConnectionError: LocalizedError, Equatable {
         case .loginCodeAlreadySubmitted: return "The authorization code has already been submitted. Wait for sign-in to finish."
         case .logoutFailed: return "Gemini could not disconnect this account. Try again."
         }
-    }
-}
-
-@MainActor
-private final class GeminiProcess {
-    let id = UUID()
-    let process: Process
-    let input: FileHandle
-    let output: FileHandle
-    let sharesHelperGroup: Bool
-    var data = Data()
-    var overflow = false
-
-    init(process: Process, input: FileHandle, output: FileHandle, sharesHelperGroup: Bool) {
-        self.process = process; self.input = input; self.output = output; self.sharesHelperGroup = sharesHelperGroup
-    }
-
-    func append(_ chunk: Data) {
-        guard !overflow else { return }
-        guard data.count + chunk.count <= 1_048_576 else { overflow = true; data.removeAll(); return }
-        data.append(chunk)
-    }
-
-    func close() {
-        output.readabilityHandler = nil
-        try? input.close(); try? output.close()
-        Self.terminate(process, sharesHelperGroup: sharesHelperGroup)
-        data.removeAll()
-    }
-
-    private nonisolated static func terminate(_ process: Process, sharesHelperGroup: Bool) {
-        guard process.isRunning else { return }
-        let pid = process.processIdentifier
-        let group = !sharesHelperGroup && getpgid(pid) == pid
-        _ = kill(group ? -pid : pid, SIGTERM)
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
-            guard process.isRunning else { return }
-            _ = kill(group && getpgid(pid) == pid ? -pid : pid, SIGKILL)
-        }
-    }
-
-    deinit {
-        output.readabilityHandler = nil
-        try? input.close(); try? output.close()
-        Self.terminate(process, sharesHelperGroup: sharesHelperGroup)
     }
 }

@@ -63,20 +63,40 @@ struct CodexUsageViewerQuotaTrack: View {
     }
 }
 
-struct CodexUsageViewerQuotaRing: View {
-    var remaining: Int
+struct QuotaFillBackground: View {
+    var remaining: Int?
     var accent: Color
-    var lineWidth: CGFloat = 8
+    var vertical = false
+    var cornerRadius: CGFloat = 12
+    var darkTrackOpacity = 0.055
+    var lightTrackOpacity = 0.04
+    var lightFillOpacity = 0.10
+    var widgetAccentable = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ZStack {
-            Circle().stroke(accent.opacity(0.12), lineWidth: lineWidth)
-            Circle()
-                .trim(from: 0, to: CGFloat(max(0, min(100, remaining))) / 100)
-                .stroke(accent.gradient, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(-90))
+        GeometryReader { geometry in
+            ZStack(alignment: vertical ? .bottom : .leading) {
+                accent.opacity(colorScheme == .dark ? darkTrackOpacity : lightTrackOpacity)
+                if let remaining, remaining > 0 {
+                    let fraction = CGFloat(remaining) / 100
+                    accent.opacity(colorScheme == .dark ? 0.14 : lightFillOpacity)
+                        .frame(
+                            width: vertical ? nil : geometry.size.width * fraction,
+                            height: vertical ? geometry.size.height * fraction : nil
+                        )
+                        .overlay(alignment: vertical ? .top : .trailing) {
+                            if remaining < 100 {
+                                accent.opacity(colorScheme == .dark ? 0.24 : 0.18)
+                                    .frame(width: vertical ? nil : 0.5, height: vertical ? 0.5 : nil)
+                            }
+                        }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .widgetAccentable(widgetAccentable)
         }
-        .padding(lineWidth / 2)
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
@@ -107,17 +127,6 @@ struct CodexUsageViewerResetTrack: View {
         }
         .frame(height: height)
         .accessibilityHidden(true)
-    }
-}
-
-struct CodexUsageViewerEyebrow: View {
-    var text: String
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .semibold, design: .rounded))
-            .tracking(1.8)
-            .foregroundStyle(.secondary)
     }
 }
 

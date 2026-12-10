@@ -192,24 +192,10 @@ struct CodexUsageViewerDashboardWidgetContent: View {
     }
 
     private func usageFill(remaining: Int?, color: Color) -> some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .bottom) {
-                color.opacity(colorScheme == .dark ? 0.055 : 0.05)
-                if let remaining, remaining > 0 {
-                    color.opacity(colorScheme == .dark ? 0.14 : 0.12)
-                        .frame(height: geometry.size.height * CGFloat(remaining) / 100)
-                        .overlay(alignment: .top) {
-                            if remaining < 100 {
-                                color.opacity(colorScheme == .dark ? 0.24 : 0.18)
-                                    .frame(height: 0.5)
-                            }
-                        }
-                }
-            }
-            .widgetAccentable()
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        QuotaFillBackground(
+            remaining: remaining, accent: color, vertical: true, cornerRadius: 0,
+            darkTrackOpacity: 0.055, lightTrackOpacity: 0.05, lightFillOpacity: 0.12, widgetAccentable: true
+        )
     }
 
     private func percentage(_ state: QuotaUsageState, color: Color, paired: Bool) -> some View {
