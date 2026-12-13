@@ -38,7 +38,7 @@ final class UsageModelsTests: XCTestCase {
     func testClaudeFableLimitAndResetsStaySeparate() {
         var account = resourceAccount(credits: nil, resets: RateLimitResetCredits(availableCount: 2, earliestExpiresAt: 1_900_000_900))
         account.provider = .claude
-        account.buckets = [UsageBucket(limitId: "claude"),
+        account.buckets = [UsageBucket(limitId: "claude", primary: QuotaWindow(usedPercent: 10, windowDurationMins: 300)),
                            UsageBucket(limitId: "claude_fable", limitName: "Fable", secondary: QuotaWindow(usedPercent: 70, windowDurationMins: 10_080))]
         account.fableResetCredits = RateLimitResetCredits(availableCount: 1, earliestExpiresAt: 1_900_000_300)
         XCTAssertEqual(account.fableWindow?.remainingPercent, 30)
@@ -50,6 +50,12 @@ final class UsageModelsTests: XCTestCase {
         XCTAssertEqual(account.resetExpiry(at: resourceNow.addingTimeInterval(300)), Date(timeIntervalSince1970: 1_900_000_900))
         XCTAssertEqual(account.widgetResources(at: resourceNow, short: false).map(\.text), ["30%", "2", "1"])
 
+        // Without a five-hour limit, Fable moves into widgetQuotaPanels and is omitted from widgetResources.
+        account.buckets[0].primary = nil
+        XCTAssertEqual(account.widgetQuotaPanels.map(\.kind), [.fable])
+        XCTAssertEqual(account.widgetResources(at: resourceNow, short: false).map(\.text), ["2", "1"])
+
+        account.buckets[0].primary = QuotaWindow(usedPercent: 10, windowDurationMins: 300)
         account.resetCredits = nil
         account.fableResetCredits = nil
         XCTAssertFalse(account.hasEarnedResets)

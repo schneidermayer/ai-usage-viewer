@@ -157,7 +157,8 @@ final class WeeklyUsageTests: XCTestCase {
     }
 
     func testClaudeWidgetsKeepFableAndResetsWithoutPurchasedCredits() {
-        var value = account(primary: nil, secondary: weekly())
+        let session = QuotaWindow(usedPercent: 10, windowDurationMins: 300, resetsAt: 1_900_009_000)
+        var value = account(primary: session, secondary: weekly())
         value.provider = .claude
         value.buckets[0].limitId = "claude"
         value.buckets.append(UsageBucket(limitId: "claude_fable", secondary: weekly()))
@@ -180,6 +181,72 @@ final class WeeklyUsageTests: XCTestCase {
 
         value.updatedAt = now.addingTimeInterval(-601)
         XCTAssertEqual(value.widgetResources(at: now, short: true).map(\.text), ["—", "—", "—"])
+    }
+
+    func testClaudeWithoutFiveHourPairsFableWithWeeklyInWidgets() {
+        let session = QuotaWindow(usedPercent: 25, windowDurationMins: 300, resetsAt: 1_900_009_000)
+        let regular = weekly(seconds: 400)
+        let fable = QuotaWindow(usedPercent: 64, windowDurationMins: 10_080, resetsAt: 1_900_000_050)
+        var value = account(primary: nil, secondary: regular)
+        value.provider = .claude
+        value.buckets[0].limitId = "claude"
+        value.buckets.append(UsageBucket(limitId: "claude_fable", limitName: "Fable", secondary: fable))
+        value.resetCredits = RateLimitResetCredits(availableCount: 2)
+        value.fableResetCredits = RateLimitResetCredits(availableCount: 3)
+
+        // No 5h + Weekly + Fable pairs Fable above Weekly and omits duplicate Fable % from resources.
+        XCTAssertEqual(value.widgetQuotaPanels.map(\.kind), [.fable, .weekly])
+        XCTAssertEqual(value.widgetQuotaPanels.map(\.title), ["Fable", "Weekly"])
+        XCTAssertEqual(value.widgetQuotaPanels[0].shortSymbol, "sparkles")
+        XCTAssertNil(value.widgetQuotaPanels[0].shortLabel)
+        XCTAssertEqual(value.widgetQuotaPanels[1].shortLabel, "7d")
+        XCTAssertNil(value.widgetQuotaPanels[1].shortSymbol)
+        XCTAssertEqual(value.widgetQuotaPanels.map(\.resetSegments), [7, 7])
+        XCTAssertTrue(value.showsFablePanel)
+        XCTAssertEqual(value.widgetResources(at: now, short: false).map(\.symbol), ["arrow.counterclockwise", "sparkle"])
+        XCTAssertEqual(value.widgetResources(at: now, short: false).map(\.text), ["2", "3"])
+
+        // Independent expiry and timeline ticks for both Fable and Weekly.
+        let snapshot = UsageSnapshot(accounts: [value], savedAt: now)
+        let dates = WeeklyWidgetTimeline.dates(snapshot: snapshot, now: now, reloadAt: now.addingTimeInterval(900))
+        XCTAssertTrue(dates.contains(now.addingTimeInterval(50)))
+        XCTAssertTrue(dates.contains(now.addingTimeInterval(400)))
+        XCTAssertEqual(value.usage(for: value.widgetQuotaPanels[0].window, at: now.addingTimeInterval(50)), .resetElapsed)
+        XCTAssertEqual(value.usage(for: value.widgetQuotaPanels[1].window, at: now.addingTimeInterval(50)), .available(regular))
+
+        // Without earned resets, resources are empty when Fable is promoted to a panel.
+        value.resetCredits = nil
+        value.fableResetCredits = nil
+        XCTAssertTrue(value.widgetResources(at: now, short: false).isEmpty)
+
+        // No 5h + Fable only still promotes Fable and omits duplicate resource.
+        value.buckets[0].secondary = nil
+        XCTAssertEqual(value.widgetQuotaPanels.map(\.kind), [.fable])
+        XCTAssertTrue(value.showsFablePanel)
+        XCTAssertTrue(value.widgetResources(at: now, short: false).isEmpty)
+
+        // With 5h + Weekly + Fable, 5h stays paired with Weekly and Fable stays in resources.
+        value.buckets[0].primary = session
+        value.buckets[0].secondary = regular
+        XCTAssertEqual(value.widgetQuotaPanels.map(\.kind), [.fiveHour, .weekly])
+        XCTAssertFalse(value.showsFablePanel)
+        XCTAssertEqual(value.widgetResources(at: now, short: false).map(\.symbol), ["sparkles"])
+        XCTAssertEqual(value.widgetResources(at: now, short: false).map(\.text), ["36%"])
+
+        // No 5h + Weekly only shows Weekly alone.
+        value.buckets[0].primary = nil
+        value.buckets.removeAll { $0.id == "claude_fable" }
+        XCTAssertEqual(value.widgetQuotaPanels.map(\.kind), [.weekly])
+        XCTAssertFalse(value.showsFablePanel)
+
+        // Non-Claude providers never promote a claude_fable bucket into widget panels.
+        value.buckets.append(UsageBucket(limitId: "claude_fable", limitName: "Fable", secondary: fable))
+        for provider in [AccountProvider.codex, .gemini] {
+            value.provider = provider
+            value.buckets[0].limitId = provider.rawValue
+            XCTAssertEqual(value.widgetQuotaPanels.map(\.kind), [.weekly])
+            XCTAssertFalse(value.showsFablePanel)
+        }
     }
 
     func testWidgetCreditsRemainAvailableForCodexOnly() {

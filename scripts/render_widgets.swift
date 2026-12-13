@@ -307,6 +307,49 @@ struct RenderWidgets {
         geminiLocalMatch.localGeminiEmail = geminiLocalMatch.accounts[2].email
         geminiLocalMatch.localGeminiCheckedAt = now
 
+        // Claude plans without a 5-hour limit pair Fable above regular Weekly usage.
+        var claudeFablePaired = allClaude
+        claudeFablePaired.accounts[0].plan = "Max"
+        claudeFablePaired.accounts[0].buckets[0].primary = nil
+        claudeFablePaired.accounts[0].buckets[0].secondary = QuotaWindow(
+            usedPercent: 42, windowDurationMins: 10_080, resetsAt: Int(now.timeIntervalSince1970) + 302_400)
+        claudeFablePaired.accounts[0].buckets.removeAll { $0.id == "claude_fable" }
+        claudeFablePaired.accounts[0].buckets.append(UsageBucket(
+            limitId: "claude_fable", limitName: "Fable",
+            secondary: QuotaWindow(usedPercent: 36, windowDurationMins: 10_080, resetsAt: Int(now.timeIntervalSince1970) + 259_200)))
+        claudeFablePaired.accounts[0].resetCredits = RateLimitResetCredits(
+            availableCount: 2, earliestExpiresAt: Int(now.timeIntervalSince1970) + 604_800)
+        claudeFablePaired.accounts[0].fableResetCredits = RateLimitResetCredits(
+            availableCount: 3, earliestExpiresAt: Int(now.timeIntervalSince1970) + 432_000)
+
+        claudeFablePaired.accounts[1].plan = "Team"
+        claudeFablePaired.accounts[1].buckets[0].primary = nil
+        claudeFablePaired.accounts[1].buckets[0].secondary = QuotaWindow(
+            usedPercent: 79, windowDurationMins: 10_080, resetsAt: Int(now.timeIntervalSince1970) + 66_600)
+        claudeFablePaired.accounts[1].buckets.removeAll { $0.id == "claude_fable" }
+        claudeFablePaired.accounts[1].buckets.append(UsageBucket(
+            limitId: "claude_fable", limitName: "Fable",
+            secondary: QuotaWindow(usedPercent: 0, windowDurationMins: 10_080, resetsAt: Int(now.timeIntervalSince1970) + 518_400)))
+        claudeFablePaired.accounts[1].resetCredits = nil
+        claudeFablePaired.accounts[1].fableResetCredits = nil
+
+        claudeFablePaired.accounts[2].plan = "Pro"
+        claudeFablePaired.accounts[2].buckets[0].primary = QuotaWindow(
+            usedPercent: 64, windowDurationMins: 300, resetsAt: Int(now.timeIntervalSince1970) + 3_240)
+        claudeFablePaired.accounts[2].buckets[0].secondary = QuotaWindow(
+            usedPercent: 28, windowDurationMins: 10_080, resetsAt: Int(now.timeIntervalSince1970) + 525_600)
+        claudeFablePaired.accounts[2].buckets.removeAll { $0.id == "claude_fable" }
+        claudeFablePaired.accounts[2].buckets.append(UsageBucket(
+            limitId: "claude_fable", limitName: "Fable",
+            secondary: QuotaWindow(usedPercent: 18, windowDurationMins: 10_080, resetsAt: Int(now.timeIntervalSince1970) + 345_600)))
+        claudeFablePaired.accounts[2].resetCredits = RateLimitResetCredits(
+            availableCount: 1, earliestExpiresAt: Int(now.timeIntervalSince1970) + 604_800)
+        claudeFablePaired.accounts[2].fableResetCredits = RateLimitResetCredits(
+            availableCount: 2, earliestExpiresAt: Int(now.timeIntervalSince1970) + 432_000)
+
+        var oneClaudeFablePaired = claudeFablePaired
+        oneClaudeFablePaired.accounts = [claudeFablePaired.accounts[0]]
+
         return [
             ("connected", connected),
             ("one-codex", oneCodex),
@@ -322,6 +365,8 @@ struct RenderWidgets {
             ("one-claude", singleClaude),
             ("two-mixed", twoAccounts),
             ("three-claude", allClaude),
+            ("claude-fable-paired", claudeFablePaired),
+            ("one-claude-fable-paired", oneClaudeFablePaired),
             ("claude-credits", claudeCredits),
             ("claude-credits-only", claudeCreditsOnly),
             ("claude-credits-stale", claudeCreditsStale),

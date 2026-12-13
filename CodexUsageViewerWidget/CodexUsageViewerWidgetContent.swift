@@ -48,7 +48,7 @@ struct CodexUsageViewerWidgetContent: View {
         let color = accent(CodexUsageViewerPalette.index(for: account.id))
         let resourcesHeight: CGFloat = isSmall ? 14 : 17
         let usageHeight = max(0, height - nameHeight - 2 - 16 - 4 - resourcesHeight - 3)
-        let hasBoth = account.fiveHourWindow != nil && account.weeklyWindow != nil
+        let panels = account.widgetQuotaPanels
         return VStack(spacing: 0) {
             Text(widgetName(account))
                 .font(.system(size: narrowColumns ? 10.5 : 13, weight: .semibold))
@@ -74,14 +74,13 @@ struct CodexUsageViewerWidgetContent: View {
             .padding(.top, 2)
 
             VStack(spacing: 4) {
-                if hasBoth {
-                    usagePanel(account, window: account.fiveHourWindow, color: color, compact: true)
-                        .frame(height: max(0, (usageHeight - 4) / 2))
-                    usagePanel(account, window: account.weeklyWindow, color: color, compact: true)
-                        .frame(height: max(0, (usageHeight - 4) / 2))
+                if panels.count > 1 {
+                    ForEach(panels) { panel in
+                        usagePanel(account, panel: panel, color: color, compact: true)
+                            .frame(height: max(0, (usageHeight - 4) / 2))
+                    }
                 } else {
-                    usagePanel(account, window: account.weeklyWindow ?? account.fiveHourWindow,
-                               color: color, compact: false)
+                    usagePanel(account, panel: panels.first, color: color, compact: false)
                 }
             }
             .frame(height: usageHeight)
@@ -119,23 +118,21 @@ struct CodexUsageViewerWidgetContent: View {
     }
 
     @ViewBuilder
-    private func usagePanel(_ account: AccountSnapshot, window: QuotaWindow?, color: Color,
+    private func usagePanel(_ account: AccountSnapshot, panel: WidgetQuotaPanel?, color: Color,
                             compact: Bool) -> some View {
         if isSmall {
-            smallUsagePanel(account, window: window, color: color, compact: compact)
+            smallUsagePanel(account, panel: panel, color: color, compact: compact)
         } else {
-            horizontalUsagePanel(account, window: window, color: color, compact: compact)
+            horizontalUsagePanel(account, panel: panel, color: color, compact: compact)
         }
     }
 
-    private func smallUsagePanel(_ account: AccountSnapshot, window: QuotaWindow?, color: Color,
+    private func smallUsagePanel(_ account: AccountSnapshot, panel: WidgetQuotaPanel?, color: Color,
                                  compact: Bool) -> some View {
-        let state = account.usage(for: window, at: referenceDate)
+        let state = account.usage(for: panel?.window, at: referenceDate)
         let reset = state.window.flatMap { QuotaResetProgress(window: $0, at: referenceDate) }
-        let session = window?.windowDurationMins == 300
-        let label = session ? "5h" : "7d"
-        let fullLabel = window?.label ?? "Usage"
-        let showLabel = compact || session
+        let fullLabel = panel?.title ?? "Usage"
+        let showLabel = compact || panel?.kind == .fiveHour || panel?.kind == .fable
         let size: CGFloat = compact ? (narrowColumns ? 14 : 20) : (narrowColumns ? 24 : 30)
         let description = state.window.map { "\(fullLabel): \($0.remainingPercent) percent remaining" }
             ?? "\(fullLabel) usage unknown. \(state.status ?? "")"
@@ -144,10 +141,16 @@ struct CodexUsageViewerWidgetContent: View {
             Spacer(minLength: 0)
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 if showLabel {
-                    Text(label)
-                        .font(.system(size: 8, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
+                    Group {
+                        if let symbol = panel?.shortSymbol {
+                            Image(systemName: symbol)
+                        } else {
+                            Text(panel?.shortLabel ?? "7d")
+                        }
+                    }
+                    .font(.system(size: 8, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
                 }
                 percentage(state, color: color, size: size, compact: compact)
                     .frame(maxWidth: .infinity, alignment: showLabel ? .trailing : .center)
@@ -155,7 +158,7 @@ struct CodexUsageViewerWidgetContent: View {
             .frame(height: compact ? size + 4 : size + 5)
             if !compact { Spacer(minLength: 0) }
             CodexUsageViewerResetTrack(fractionRemaining: reset?.fractionRemaining, accent: color,
-                                      segments: session ? 5 : 7, height: 3,
+                                      segments: panel?.resetSegments ?? 7, height: 3,
                                       spacing: 1, widgetAccentable: true)
             Text(reset?.countdown ?? state.compactStatus)
                 .font(.system(size: 9, weight: .medium))
@@ -180,14 +183,13 @@ struct CodexUsageViewerWidgetContent: View {
         .help("\(description). \(resetDescription)")
     }
 
-    private func horizontalUsagePanel(_ account: AccountSnapshot, window: QuotaWindow?, color: Color,
+    private func horizontalUsagePanel(_ account: AccountSnapshot, panel: WidgetQuotaPanel?, color: Color,
                                       compact: Bool) -> some View {
-        let state = account.usage(for: window, at: referenceDate)
+        let state = account.usage(for: panel?.window, at: referenceDate)
         let reset = state.window.flatMap { QuotaResetProgress(window: $0, at: referenceDate) }
-        let session = window?.windowDurationMins == 300
-        let fullLabel = window?.label ?? "Usage"
+        let fullLabel = panel?.title ?? "Usage"
         let shortLabels = isSmall && accounts.count > 1
-        let label = shortLabels && window != nil ? (session ? "5h" : "7d") : fullLabel
+        let label = shortLabels ? (panel?.shortLabel ?? fullLabel) : fullLabel
         let size: CGFloat = compact ? (narrowColumns ? 14 : 20) : (shortLabels ? 22 : 30)
         let description = state.window.map { "\(fullLabel): \($0.remainingPercent) percent remaining" }
             ?? "\(fullLabel) usage unknown. \(state.status ?? "")"
@@ -229,7 +231,7 @@ struct CodexUsageViewerWidgetContent: View {
                 .minimumScaleFactor(0.75)
                 .frame(height: 11)
                 CodexUsageViewerResetTrack(fractionRemaining: reset?.fractionRemaining, accent: color,
-                                          segments: session ? 5 : 7, height: 3,
+                                          segments: panel?.resetSegments ?? 7, height: 3,
                                           spacing: isSmall ? 1 : 2, widgetAccentable: true)
             }
         }

@@ -407,7 +407,7 @@ private struct AccountCard: View {
 
     private func connectedContent(now: Date) -> some View {
         VStack(spacing: 0) {
-            if !account.usageWindows.isEmpty {
+            if !account.usageWindows.isEmpty || account.fableWindow != nil {
                 VStack(spacing: 8) {
                     ForEach(Array(account.usageWindows.enumerated()), id: \.offset) { index, window in
                         usageSummary(window, title: window.label, key: window.windowDurationMins.map(String.init) ?? "window-\(index)", now: now)

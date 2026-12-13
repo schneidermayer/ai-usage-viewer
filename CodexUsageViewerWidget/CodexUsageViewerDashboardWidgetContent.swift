@@ -38,9 +38,9 @@ struct CodexUsageViewerDashboardWidgetContent: View {
 
     private func accountCard(_ account: AccountSnapshot, height: CGFloat) -> some View {
         let color = accent(for: account)
-        let windows = [account.fiveHourWindow, account.weeklyWindow].compactMap { $0 }
+        let panels = account.widgetQuotaPanels
         let usageHeight = max(0, height - 12 - 50 - 16 - footerHeight)
-        let panelCount = max(1, windows.count)
+        let panelCount = max(1, panels.count)
         let panelHeight = max(0, (usageHeight - CGFloat(panelCount - 1) * 6) / CGFloat(panelCount))
         return VStack(alignment: .leading, spacing: 0) {
             identity(account, color: color)
@@ -48,12 +48,12 @@ struct CodexUsageViewerDashboardWidgetContent: View {
                 .padding(.bottom, 8)
 
             VStack(spacing: 6) {
-                if windows.isEmpty {
-                    quotaPanel(account, window: nil, color: color, paired: false)
+                if panels.isEmpty {
+                    quotaPanel(account, panel: nil, color: color, paired: false)
                         .frame(height: panelHeight)
                 } else {
-                    ForEach(windows, id: \.windowDurationMins) { window in
-                        quotaPanel(account, window: window, color: color, paired: windows.count > 1)
+                    ForEach(panels) { panel in
+                        quotaPanel(account, panel: panel, color: color, paired: panels.count > 1)
                             .frame(height: panelHeight)
                     }
                 }
@@ -69,7 +69,7 @@ struct CodexUsageViewerDashboardWidgetContent: View {
         .background {
             // Include the identity in the first limit's background and the
             // footer in the last. The split sits between the two quota rows.
-            accountBackground(account, windows: windows, color: color,
+            accountBackground(account, panels: panels, color: color,
                               splitY: 6 + 50 + 8 + panelHeight + 3)
         }
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -121,11 +121,11 @@ struct CodexUsageViewerDashboardWidgetContent: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func quotaPanel(_ account: AccountSnapshot, window: QuotaWindow?, color: Color,
+    private func quotaPanel(_ account: AccountSnapshot, panel: WidgetQuotaPanel?, color: Color,
                             paired: Bool) -> some View {
-        let state = account.usage(for: window, at: referenceDate)
+        let state = account.usage(for: panel?.window, at: referenceDate)
         let reset = state.window.flatMap { QuotaResetProgress(window: $0, at: referenceDate) }
-        let label = window?.label ?? "Usage"
+        let label = panel?.title ?? "Usage"
         let description = state.window.map { "\(label): \($0.remainingPercent) percent remaining" }
             ?? "\(label) usage unknown. \(state.status ?? "")"
         let resetDescription = reset.map { "Reset in \($0.countdown)" } ?? (state.status ?? "Reset time not reported")
@@ -154,7 +154,7 @@ struct CodexUsageViewerDashboardWidgetContent: View {
             .minimumScaleFactor(0.8)
             .padding(.bottom, 4)
             CodexUsageViewerResetTrack(fractionRemaining: reset?.fractionRemaining, accent: color,
-                                      segments: window?.windowDurationMins == 300 ? 5 : 7,
+                                      segments: panel?.resetSegments ?? 7,
                                       height: 4, spacing: 2, widgetAccentable: true)
         }
         .padding(.vertical, 6)
@@ -164,17 +164,17 @@ struct CodexUsageViewerDashboardWidgetContent: View {
         .help("\(description). \(resetDescription)")
     }
 
-    private func accountBackground(_ account: AccountSnapshot, windows: [QuotaWindow],
+    private func accountBackground(_ account: AccountSnapshot, panels: [WidgetQuotaPanel],
                                    color: Color, splitY: CGFloat) -> some View {
         GeometryReader { geometry in
-            let first = account.usage(for: windows.first, at: referenceDate).window?.remainingPercent
+            let first = account.usage(for: panels.first?.window, at: referenceDate).window?.remainingPercent
             Group {
-                if windows.count == 2 {
+                if panels.count == 2 {
                     let boundary = min(geometry.size.height, max(0, splitY))
                     VStack(spacing: 0) {
                         usageFill(remaining: first, color: color)
                             .frame(height: boundary)
-                        usageFill(remaining: account.usage(for: windows[1], at: referenceDate).window?.remainingPercent,
+                        usageFill(remaining: account.usage(for: panels[1].window, at: referenceDate).window?.remainingPercent,
                                   color: color)
                             .frame(height: max(0, geometry.size.height - boundary))
                             .overlay(alignment: .top) {
@@ -211,10 +211,10 @@ struct CodexUsageViewerDashboardWidgetContent: View {
     }
 
     private func accountFooter(_ account: AccountSnapshot) -> some View {
-        let window = account.weeklyWindow ?? account.fiveHourWindow
-        let date = account.usage(for: window, at: referenceDate).window?.resetDate
+        let panel = account.widgetQuotaPanels.last
+        let date = account.usage(for: panel?.window, at: referenceDate).window?.resetDate
         return VStack(alignment: .leading, spacing: 4) {
-            dateDetails(date, label: "\(window?.label ?? "Usage") reset")
+            dateDetails(date, label: "\(panel?.title ?? "Usage") reset")
                 .frame(height: 24)
             if showsResources {
                 let items = account.widgetResources(at: referenceDate, short: dense)

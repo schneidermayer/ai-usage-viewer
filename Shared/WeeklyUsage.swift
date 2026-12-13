@@ -125,6 +125,41 @@ enum WeeklyWidgetTimeline {
     }
 }
 
+/// One quota panel displayed in a widget column.
+struct WidgetQuotaPanel: Equatable, Identifiable, Sendable {
+    enum Kind: String, Equatable, Sendable {
+        case fiveHour, weekly, fable
+    }
+
+    let kind: Kind
+    let window: QuotaWindow
+
+    var id: Kind { kind }
+
+    var title: String {
+        switch kind {
+        case .fable: return "Fable"
+        case .fiveHour, .weekly: return window.label
+        }
+    }
+
+    var shortLabel: String? {
+        switch kind {
+        case .fiveHour: return "5h"
+        case .weekly: return "7d"
+        case .fable: return nil
+        }
+    }
+
+    var shortSymbol: String? {
+        kind == .fable ? "sparkles" : nil
+    }
+
+    var resetSegments: Int {
+        kind == .fiveHour ? 5 : 7
+    }
+}
+
 /// One icon-and-value item in a widget's bottom resource row.
 struct WidgetResource: Hashable {
     let symbol: String
@@ -135,7 +170,26 @@ struct WidgetResource: Hashable {
 }
 
 extension AccountSnapshot {
-    /// Codex: credits and resets. Claude: Fable limit, regular resets, and Fable resets. Gemini: AI credits.
+    /// Quota panels displayed by widgets: five-hour above weekly, or for Claude plans
+    /// without a five-hour limit, Fable above regular weekly usage.
+    var widgetQuotaPanels: [WidgetQuotaPanel] {
+        var panels: [WidgetQuotaPanel] = []
+        if let fiveHour = fiveHourWindow {
+            panels.append(WidgetQuotaPanel(kind: .fiveHour, window: fiveHour))
+        } else if provider == .claude, let fable = fableWindow {
+            panels.append(WidgetQuotaPanel(kind: .fable, window: fable))
+        }
+        if let weekly = weeklyWindow {
+            panels.append(WidgetQuotaPanel(kind: .weekly, window: weekly))
+        }
+        return panels
+    }
+
+    var showsFablePanel: Bool {
+        widgetQuotaPanels.contains { $0.kind == .fable }
+    }
+
+    /// Codex: credits and resets. Claude: Fable limit (when not shown as a panel), regular resets, and Fable resets. Gemini: AI credits.
     func widgetResources(at date: Date, short: Bool) -> [WidgetResource] {
         func item(_ symbol: String, _ value: AccountResourceValue, _ label: String, trailing: Bool) -> WidgetResource {
             WidgetResource(symbol: symbol, text: value.widgetText(short: short), label: "\(label): \(value.accessibilityText)", trailing: trailing)
@@ -147,7 +201,7 @@ extension AccountSnapshot {
         case .claude:
             let resets = item("arrow.counterclockwise", resetsValue(at: date), "Available usage resets", trailing: true)
             var items: [WidgetResource] = []
-            if let fable = fableWindow {
+            if !showsFablePanel, let fable = fableWindow {
                 let remaining = usage(for: fable, at: date).window?.remainingPercent
                 items.append(WidgetResource(symbol: "sparkles", text: remaining.map { "\($0)%" } ?? "—",
                                             label: "Fable limit: \(remaining.map { "\($0) percent remaining" } ?? "unknown")", trailing: false))
