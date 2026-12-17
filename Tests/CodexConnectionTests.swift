@@ -36,6 +36,27 @@ final class CodexConnectionTests: XCTestCase {
         func remove() { try? FileManager.default.removeItem(at: base) }
     }
 
+    func testSlotDisablesPluginsOnceAndKeepsExistingConfig() async throws {
+        let fixture = try fixture("normal")
+        defer { fixture.remove() }
+        let slot = fixture.accountRoot.appendingPathComponent("account-1")
+        let stale = slot.appendingPathComponent(".tmp/plugins/catalog.json")
+        let config = slot.appendingPathComponent("config.toml")
+        try FileManager.default.createDirectory(at: stale.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: stale)
+        let connection = fixture.connection()
+        _ = try await connection.account()
+        connection.stop()
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), "[features]\nplugins = false\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+
+        try Data("# custom\n".utf8).write(to: config)
+        let second = fixture.connection()
+        _ = try await second.account()
+        second.stop()
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), "# custom\n")
+    }
+
     private func fixture(_ mode: String) throws -> Fixture {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("codexusageviewer-rpc-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)

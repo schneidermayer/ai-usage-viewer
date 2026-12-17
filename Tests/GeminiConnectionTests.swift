@@ -44,6 +44,10 @@ final class GeminiConnectionTests: XCTestCase {
         else:
             assert os.path.realpath(os.environ['HOME']) == os.path.realpath(os.getcwd())
 
+        def record(call):
+            if not mode.startswith('local-'):
+                open(os.path.join(os.path.dirname(__file__), 'calls'), 'a').write(call + '\\n')
+
         if clean == ['acp']:
             methods = []
             for raw in sys.stdin:
@@ -51,11 +55,12 @@ final class GeminiConnectionTests: XCTestCase {
                 req_id = msg.get('id')
                 method = msg.get('method')
                 methods.append(method)
+                if method in ('session/new', 'session/list'): record(method)
                 if method == 'initialize':
                     print(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'result': {'protocolVersion': 1}}), flush=True)
                 elif method == 'session/list':
                     if log_file and mode != 'local-signed-out':
-                        open(log_file, 'w').write('I1210 00:43:31 server_oauth.go:251] applyAuthResult: email=local-gemini@example.com, authMethod=consumer\\n')
+                        open(log_file, 'w').write('I1210 00:43:31 server_oauth.go:251] applyAuthResult: email=' + ('local-gemini@example.com' if mode.startswith('local-') else 'gemini@example.com') + ', authMethod=consumer\\n')
                     if mode == 'local-signed-out':
                         print(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'error': {'code': -32000, 'message': 'Authentication required'}}), flush=True)
                     else:
@@ -77,6 +82,9 @@ final class GeminiConnectionTests: XCTestCase {
                         print(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'error': {'code': -1, 'message': 'failed'}}), flush=True)
                     else:
                         print(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'result': {}}), flush=True)
+        elif clean == ['conversations', 'clean', '--older-than', '1s', '--yes']:
+            record('clean')
+            if mode == 'clean-fail': sys.exit(1)
         elif clean == ['acp', '--login']:
             print('Open this link in a browser to log in with Google:\\n\\n  https://accounts.google.com/o/oauth2/auth?client_id=test&state=gem-state-123\\n', flush=True)
             if mode == 'manual-code':
@@ -136,6 +144,27 @@ final class GeminiConnectionTests: XCTestCase {
         XCTAssertEqual(identity?.planType, "Google AI Ultra")
         let attributes = try FileManager.default.attributesOfItem(atPath: fixture.root.appendingPathComponent("account-1").path)
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+    }
+
+    func testPlanIsReadOnceThenSessionsAreListedAndCleaned() async throws {
+        for mode in ["normal", "clean-fail"] {
+            let fixture = try fixture(mode: mode)
+            defer { fixture.remove() }
+            let connection = fixture.connection()
+            defer { connection.stop() }
+            for _ in 0..<3 {
+                let identity = try await connection.account()
+                XCTAssertEqual(identity?.email, "gemini@example.com")
+                XCTAssertEqual(identity?.planType, "Google AI Ultra")
+            }
+            let calls = try String(contentsOf: fixture.base.appendingPathComponent("calls"), encoding: .utf8)
+            XCTAssertEqual(calls, "clean\nsession/new\nsession/list\nsession/list\n")
+
+            try await connection.disconnect()
+            _ = try await connection.account()
+            let after = try String(contentsOf: fixture.base.appendingPathComponent("calls"), encoding: .utf8)
+            XCTAssertEqual(after, calls + "clean\nsession/new\n")
+        }
     }
 
     func testUnauthenticatedAccountReturnsNil() async throws {

@@ -129,6 +129,14 @@ enum ProcessSupport {
         try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
 
+    /// Prepares an app-owned sign-in slot.
+    static func prepareAccountDirectory(in accountRoot: URL, accountID: String, error: Error) throws -> URL {
+        guard CodexUsageViewerConstants.accountIDs.contains(accountID) else { throw error }
+        let directory = accountRoot.appendingPathComponent(accountID, isDirectory: true)
+        for path in [accountRoot.deletingLastPathComponent(), accountRoot, directory] { try preparePrivateDirectory(path, error: error) }
+        return directory
+    }
+
     static func validateParentDirectories(of root: URL, error: Error) throws {
         let manager = FileManager.default
         for parent in [root.deletingLastPathComponent(), root] where manager.fileExists(atPath: parent.path) {

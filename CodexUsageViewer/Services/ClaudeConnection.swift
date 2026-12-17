@@ -257,12 +257,7 @@ final class ClaudeConnection: CodexAccountConnection {
     }
 
     private func prepareDirectory() throws -> URL {
-        guard CodexUsageViewerConstants.accountIDs.contains(accountID) else { throw ClaudeConnectionError.invalidAccount }
-        let directory = accountRoot.appendingPathComponent(accountID, isDirectory: true)
-        for path in [accountRoot.deletingLastPathComponent(), accountRoot, directory] {
-            try ProcessSupport.preparePrivateDirectory(path, error: ClaudeConnectionError.invalidAccount)
-        }
-        return directory
+        try ProcessSupport.prepareAccountDirectory(in: accountRoot, accountID: accountID, error: ClaudeConnectionError.invalidAccount)
     }
 
     private func start(_ arguments: [String], executable: URL? = nil, extraEnvironment: [String: String] = [:]) throws -> ManagedProcess {

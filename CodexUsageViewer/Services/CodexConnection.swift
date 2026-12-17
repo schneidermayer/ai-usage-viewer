@@ -285,16 +285,26 @@ final class CodexConnection: CodexAccountConnection {
         }
     }
 
+    /// Usage checks never need plugins, but Codex otherwise syncs thousands of catalog files into each slot.
+    /// Uses config.toml because older CLIs reject unknown features passed with `-c`.
+    private static func disablePlugins(in folder: URL) {
+        let manager = FileManager.default
+        let config = folder.appendingPathComponent("config.toml")
+        guard !manager.fileExists(atPath: config.path),
+              manager.createFile(atPath: config.path, contents: Data("[features]\nplugins = false\n".utf8),
+                                 attributes: [.posixPermissions: 0o600]) else { return }
+        for path in [".tmp/plugins", "cache/remote_plugin_catalog", "plugins"] {
+            try? manager.removeItem(at: folder.appendingPathComponent(path))
+        }
+    }
+
     private func startTransport() throws {
         let folder: URL
         if localIdentityOnly {
             folder = accountRoot
         } else {
-            guard CodexUsageViewerConstants.accountIDs.contains(accountID) else { throw CodexConnectionError.invalidAccount }
-            folder = accountRoot.appendingPathComponent(accountID, isDirectory: true)
-            for dir in [accountRoot.deletingLastPathComponent(), accountRoot, folder] {
-                try ProcessSupport.preparePrivateDirectory(dir, error: CodexConnectionError.invalidAccount)
-            }
+            folder = try ProcessSupport.prepareAccountDirectory(in: accountRoot, accountID: accountID, error: CodexConnectionError.invalidAccount)
+            Self.disablePlugins(in: folder)
         }
         generation = UUID()
         let currentGeneration = generation

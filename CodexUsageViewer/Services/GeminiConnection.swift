@@ -20,7 +20,9 @@ final class GeminiConnection: CodexAccountConnection {
     private var loginState: String?
     private var loginCodeSubmitted = false
     private var generation = UUID()
+    private var cachedPlan: (email: String, name: String?, readAt: Date)?
 
+    private nonisolated static let planCacheInterval: TimeInterval = 60 * 60
     private nonisolated static let keychainPassphraseService = "com.inndevs.codexusageviewer.gemini-keychain"
 
     nonisolated static var accountRoot: URL {
@@ -95,10 +97,39 @@ final class GeminiConnection: CodexAccountConnection {
         return CodexIdentity(email: email, planType: nil, type: "gemini")
     }
 
+    /// Only `session/new` reports the plan, and each call saves an empty conversation on disk.
+    /// Read the plan hourly and delete earlier conversations first; other checks use `session/list`.
     func account() async throws -> CodexIdentity? {
         guard localUserDirectory == nil else { throw GeminiConnectionError.readOnly }
         let directory = try prepareDirectory()
         try await ensureIsolatedKeychain(in: directory)
+        if let plan = cachedPlan, (0..<Self.planCacheInterval).contains(Date().timeIntervalSince(plan.readAt)) {
+            let response = try await readSession("session/list", params: ["cwd": directory.path], directory: directory)
+            guard let response else { cachedPlan = nil; return nil }
+            if response.email == plan.email {
+                return CodexIdentity(email: plan.email, planType: plan.name, type: "gemini")
+            }
+        }
+        cachedPlan = nil
+        // This HOME belongs to the app, so every saved conversation in it is one of these empty sessions.
+        // Cleaning first leaves at most one behind, even when the plan read fails.
+        do { _ = try await run(["conversations", "clean", "--older-than", "1s", "--yes"], directory: directory) }
+        catch is CancellationError { throw CancellationError() }
+        catch GeminiConnectionError.stopped { throw GeminiConnectionError.stopped }
+        catch {}
+        let response = try await readSession("session/new", params: ["cwd": directory.path, "mcpServers": []], directory: directory)
+        guard let response else { return nil }
+
+        let tier = ((response.result["_meta"] as? [String: Any])?["antigravity"] as? [String: Any])?["tier"] as? [String: Any]
+        let name = (tier?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plan = (name?.isEmpty == false) ? name : nil
+        if plan != nil { cachedPlan = (response.email, plan, Date()) }
+        return CodexIdentity(email: response.email, planType: plan, type: "gemini")
+    }
+
+    /// Returns nil when the account is signed out.
+    private func readSession(_ method: String, params: [String: Any],
+                             directory: URL) async throws -> (result: [String: Any], email: String)? {
         let logURL = try Self.makeTempLogFile()
         defer { try? FileManager.default.removeItem(at: logURL) }
 
@@ -112,16 +143,15 @@ final class GeminiConnection: CodexAccountConnection {
         _ = try await waitForRPCResponse(id: 1, on: process)
 
         try sendRPC(to: process, message: [
-            "jsonrpc": "2.0", "id": 2, "method": "session/new",
-            "params": ["cwd": directory.path, "mcpServers": []]
+            "jsonrpc": "2.0", "id": 2, "method": method, "params": params
         ])
-        let sessionResponse = try await waitForRPCResponse(id: 2, on: process)
+        let response = try await waitForRPCResponse(id: 2, on: process)
 
-        if let error = sessionResponse["error"] as? [String: Any] {
+        if let error = response["error"] as? [String: Any] {
             if error["code"] as? Int == -32000 { return nil }
             throw GeminiConnectionError.invalidResponse
         }
-        guard let result = sessionResponse["result"] as? [String: Any] else {
+        guard let result = response["result"] as? [String: Any] else {
             throw GeminiConnectionError.invalidResponse
         }
         if let sessionID = result["sessionId"] as? String, !sessionID.isEmpty {
@@ -131,18 +161,10 @@ final class GeminiConnection: CodexAccountConnection {
             ])
         }
         cleanup(process)
-
-        let tierName = ((result["_meta"] as? [String: Any])?["antigravity"] as? [String: Any])?["tier"]
-            .flatMap { $0 as? [String: Any] }?["name"] as? String
-        let normalizedTier = tierName?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let email = Self.readLogEmail(at: logURL) else {
             throw GeminiConnectionError.invalidResponse
         }
-        return CodexIdentity(
-            email: email,
-            planType: (normalizedTier?.isEmpty == false) ? normalizedTier : nil,
-            type: "gemini"
-        )
+        return (result, email)
     }
 
     func readLimits() async throws -> RateLimitsResponse {
@@ -184,6 +206,7 @@ final class GeminiConnection: CodexAccountConnection {
 
     func beginLogin() async throws -> CodexLogin {
         guard localUserDirectory == nil else { throw GeminiConnectionError.readOnly }
+        cachedPlan = nil
         guard loginProcess == nil else { throw GeminiConnectionError.loginInProgress }
         let directory = try prepareDirectory()
         try await ensureIsolatedKeychain(in: directory)
@@ -273,6 +296,7 @@ final class GeminiConnection: CodexAccountConnection {
 
     func disconnect() async throws {
         guard localUserDirectory == nil else { throw GeminiConnectionError.readOnly }
+        cachedPlan = nil
         if let loginID { await cancelLogin(loginID: loginID) }
         let directory = try prepareDirectory()
         try await ensureIsolatedKeychain(in: directory)
@@ -310,12 +334,7 @@ final class GeminiConnection: CodexAccountConnection {
     }
 
     private func prepareDirectory() throws -> URL {
-        guard CodexUsageViewerConstants.accountIDs.contains(accountID) else { throw GeminiConnectionError.invalidAccount }
-        let directory = accountRoot.appendingPathComponent(accountID, isDirectory: true)
-        for path in [accountRoot.deletingLastPathComponent(), accountRoot, directory] {
-            try ProcessSupport.preparePrivateDirectory(path, error: GeminiConnectionError.invalidAccount)
-        }
-        return directory
+        try ProcessSupport.prepareAccountDirectory(in: accountRoot, accountID: accountID, error: GeminiConnectionError.invalidAccount)
     }
 
     /// Provision and unlock a private per-slot macOS Keychain under the slot's isolated HOME
