@@ -1,4 +1,4 @@
-# AI Usage Viewer
+# <img src="docs/images/icon.png" width="44" align="absmiddle" alt=""> AI Usage Viewer
 
 Native macOS app and widgets for one to three accounts in any mix of Claude, Codex, and Gemini: usage remaining, reset countdowns, and provider-specific resources.
 
