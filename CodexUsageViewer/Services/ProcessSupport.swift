@@ -1,54 +1,123 @@
 import Darwin
 import Foundation
 
-/// Shared process wrapper for short-lived CLI invocations with a 1 MB stdout cap.
+protocol ManagedProcessError: Error {
+    static var stopped: Self { get }
+    static var invalidResponse: Self { get }
+    static var timedOut: Self { get }
+}
+
+/// One reader owns the pipe for the entire CLI session, including sign-in and ACP exchanges.
 @MainActor
 final class ManagedProcess {
     let id = UUID()
     let process: Process
     let input: FileHandle
-    let output: FileHandle
-    let sharesHelperGroup: Bool
-    var data = Data()
-    var overflow = false
+    private let sharesHelperGroup: Bool
+    private let reader: DispatchSourceRead
+    private var data = Data()
+    private var invalidOutput = false
+    private var status: Int32?
+    private var closed = false
+    private var changes: AsyncStream<Void>.Continuation?
 
-    init(process: Process, input: FileHandle, output: FileHandle, sharesHelperGroup: Bool) {
+    fileprivate init(process: Process, input: FileHandle, output: FileHandle, sharesHelperGroup: Bool) {
         self.process = process
         self.input = input
-        self.output = output
         self.sharesHelperGroup = sharesHelperGroup
+        reader = DispatchSource.makeReadSource(fileDescriptor: output.fileDescriptor, queue: .main)
+        reader.setCancelHandler { try? output.close() }
+        reader.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.drainOutput() }
+        }
+        reader.activate()
+        process.terminationHandler = { [weak self] child in
+            Task { @MainActor in
+                guard let self, !self.closed else { return }
+                // The exit notification can beat the last read. Drain all remaining bytes
+                // without waiting for EOF from descendants that inherited the write end.
+                self.drainOutput()
+                self.reader.cancel()
+                self.status = child.terminationStatus
+                self.changes?.yield()
+            }
+        }
     }
 
-    func append(_ chunk: Data) {
-        guard !overflow else { return }
-        guard data.count + chunk.count <= 1_048_576 else { overflow = true; data.removeAll(); return }
-        data.append(chunk)
+    private func drainOutput() {
+        guard !reader.isCancelled else { return }
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let count = Darwin.read(Int32(reader.handle), &buffer, buffer.count)
+            if count < 0 && errno == EINTR { continue }
+            if count < 0 && errno == EAGAIN { break }
+            if count == 0 { reader.cancel(); break }
+            guard count > 0, data.count + count <= 1_048_576 else {
+                invalidOutput = true
+                data.removeAll()
+                reader.cancel()
+                break
+            }
+            data.append(contentsOf: buffer.prefix(count))
+        }
+        changes?.yield()
+    }
+
+    /// Wait for a complete response, a process exit, or the deadline. Notifications can
+    /// coalesce because the parser sees the entire bounded buffer on each wakeup.
+    func wait<T, Failure: ManagedProcessError>(
+        timeout: TimeInterval, errors: Failure.Type, until result: (Data, Int32?) throws -> T?
+    ) async throws -> T {
+        guard !closed, changes == nil else { throw Failure.stopped }
+        guard timeout.isFinite, timeout > 0 else { throw Failure.timedOut }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        changes = signal
+        let timer = Task {
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            signal.finish()
+        }
+        defer {
+            timer.cancel()
+            changes = nil
+            signal.finish()
+        }
+        signal.yield()
+        for await _ in events {
+            try Task.checkCancellation()
+            guard !closed else { throw Failure.stopped }
+            guard !invalidOutput else { throw Failure.invalidResponse }
+            if let value = try result(data, status) { return value }
+            if status != nil { throw Failure.stopped }
+        }
+        try Task.checkCancellation()
+        throw Failure.timedOut
+    }
+
+    func waitForExit<Failure: ManagedProcessError>(
+        timeout: TimeInterval, errors: Failure.Type
+    ) async throws -> (data: Data, status: Int32) {
+        try await wait(timeout: timeout, errors: errors) { data, status in
+            status.map { (data, $0) }
+        }
     }
 
     func close() {
-        output.readabilityHandler = nil
+        guard !closed else { return }
+        closed = true
+        reader.cancel()
         try? input.close()
-        try? output.close()
         ProcessSupport.terminate(process, sharesHelperGroup: sharesHelperGroup)
         data.removeAll()
+        changes?.yield()
     }
 
-    deinit {
-        output.readabilityHandler = nil
-        try? input.close()
-        try? output.close()
-        ProcessSupport.terminate(process, sharesHelperGroup: sharesHelperGroup)
-    }
+    isolated deinit { close() }
 }
 
 enum ProcessSupport {
-    private static let fractionalISO8601: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-
-    private static let standardISO8601 = ISO8601DateFormatter()
+    private static let fractionalISO8601 = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let standardISO8601 = Date.ISO8601FormatStyle()
 
     private static let httpsURLRegex = try! NSRegularExpression(
         pattern: #"https://[^\s\x00-\x1f<>\"']+(?=[\s\x00-\x1f<>\"'])"#
@@ -68,6 +137,8 @@ enum ProcessSupport {
     /// Configures `child` to launch `executable`, wrapping with the helper worker launcher when active.
     @MainActor
     static func configureWorkerLaunch(_ child: Process, executable: URL, arguments: [String]) -> Bool {
+        // A scheduled check and a manual one can share the same long-lived CLI.
+        child.qualityOfService = .utility
         if let launcher = CodexConnection.workerLauncherURL {
             child.executableURL = launcher
             child.arguments = ["--codex-worker", String(getpid()), String(getpgrp()), executable.path] + arguments
@@ -78,7 +149,7 @@ enum ProcessSupport {
         return false
     }
 
-    /// Spawns a managed child process wired to stdin/stdout pipes and registers its readability handler.
+    /// Spawns a managed child process wired to stdin/stdout pipes and a nonblocking stdout reader.
     @MainActor
     static func spawnManaged(
         executable: URL,
@@ -96,6 +167,9 @@ enum ProcessSupport {
         child.standardInput = stdin
         child.standardOutput = stdout
         child.standardError = combineStdErr ? stdout : FileHandle.nullDevice
+        let fd = stdout.fileHandleForReading.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw unavailableError }
         let managed = ManagedProcess(
             process: child,
             input: stdin.fileHandleForWriting,
@@ -103,11 +177,6 @@ enum ProcessSupport {
             sharesHelperGroup: sharedGroup
         )
         _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        stdout.fileHandleForReading.readabilityHandler = { [weak managed] handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil }
-            Task { @MainActor [weak managed] in managed?.append(data) }
-        }
         do {
             try child.run()
         } catch {
@@ -167,7 +236,7 @@ enum ProcessSupport {
     }
 
     static func parseISO8601Timestamp(_ string: String) -> Int? {
-        guard let date = fractionalISO8601.date(from: string) ?? standardISO8601.date(from: string),
+        guard let date = (try? fractionalISO8601.parse(string)) ?? (try? standardISO8601.parse(string)),
               date.timeIntervalSince1970 >= 0,
               date.timeIntervalSince1970 < Double(Int.max) else { return nil }
         return Int(date.timeIntervalSince1970)

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import CodexUsageViewerCore
@@ -167,6 +168,23 @@ final class BackgroundStoreTests: XCTestCase {
         XCTAssertFalse(harness.store.availableCodex)
         XCTAssertEqual(harness.store.codexPath, "/fixture/new-codex")
         XCTAssertEqual(harness.background.commands, [.state], "Applying a helper path must not send a new setExecutable command")
+        harness.assertHelperOwnsAllAccountWork()
+    }
+
+    func testUnchangedStatusPollDoesNotInvalidateDashboard() async {
+        let harness = Harness()
+        defer { harness.finish() }
+        await harness.store.sendToBackground(.state)
+        var updates = 0
+        let observation = harness.store.objectWillChange.sink { updates += 1 }
+        defer { observation.cancel() }
+        harness.background.state.snapshot.savedAt = harness.now
+        await harness.store.sendToBackground(.state)
+        XCTAssertEqual(updates, 0)
+        harness.background.state.snapshot.accounts[0].issue = "Fixture timeout"
+        await harness.store.sendToBackground(.state)
+        XCTAssertEqual(updates, 1)
+        XCTAssertEqual(harness.store.accounts[0].issue, "Fixture timeout")
         harness.assertHelperOwnsAllAccountWork()
     }
 

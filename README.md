@@ -29,7 +29,7 @@ Upgrading from Claude and Codex Usage Viewer or Codex Usage Viewer: quit and rem
 
 Select the appropriate Claude, Codex, or Antigravity (`agy`) executable in Settings if detection fails. Change an account’s provider after disconnecting it. At least one account remains configured.
 
-A login helper refreshes every three minutes, including after quitting. Allow or disable it in **System Settings → General → Login Items & Extensions**; connection status appears in app Settings. macOS controls widget refresh timing.
+A login helper refreshes every three minutes and on wake, including after quitting. It checks up to three accounts concurrently and combines overlapping requests. After a timeout, a Codex internal error or a temporary Claude network or server error, the helper retries just the affected accounts once after 30 seconds. Allow or disable the helper in **System Settings → General → Login Items & Extensions**. Connection status appears in app Settings. macOS controls widget refresh timing.
 
 The app checks GitHub for a newer release once when it opens. An available update appears beside the app version and in Settings, with a link to the release and download. Use **Check for Updates…** in the app menu or **Check for Updates** in Settings to check again. Updates are downloaded and installed manually.
 
@@ -37,7 +37,7 @@ Widgets adapt to one to three accounts and show both five-hour and weekly limits
 
 All three widgets place the provider icon, subscription, and local-account indicator together below the name. The computer marks a confirmed match to the default local Claude, Codex, or Gemini account. The row below the bars shows Ⓒ Codex credits and ↶ earned resets; for Claude it shows ✦ the remaining Fable weekly limit as a percentage, ↶ regular earned resets, and ✦ Fable resets as a count; for Gemini it shows Ⓒ AI credits. Purchased Claude credits appear only in the main window, with their reported currency, such as **€42.75**, separately from the monthly spending limit. Each reset category shows its own expiry in the app and Dashboard. In the app, Claude cards show the purchased balance and add a Fable panel with its own countdown and reset date; Gemini cards show Gemini five-hour and weekly limits and AI credits, with third-party model limits available in **All usage limits**. Earned resets are separate from automatic resets. Single-limit accounts have larger panels; paired panels have equal sizes. Credit balances use short forms such as **7.1k** and **71k**, rounded down; full values remain available in tooltips and accessibility labels. Codex Prolite/Pro/Promax display as 100/200/500; Gemini `Google AI Pro`/`Ultra` and `Gemini Enterprise` display as `Pro`/`Ultra`/`Enterprise`; Claude plan names remain unchanged.
 
-Missing data, expired limits, and data older than ten minutes are unknown. Widgets use compact resource values, — for unknown, and ∞ for unlimited credits; full identities and exact values remain available to accessibility and in tooltips. A reset timestamp never proves quota recovery.
+Missing data, failed updates, expired limits, and data older than ten minutes are unknown. When a refresh fails, the app shows the error on the account card. If the last reading has a known reset time that is still in the future, the card can also show the percentage and age under **Last reported**. Widgets use compact resource values, — for unknown, and ∞ for unlimited credits. Full identities and exact values remain available to accessibility and in tooltips. A reset timestamp never proves quota recovery.
 
 ## Creative Services
 
@@ -45,7 +45,9 @@ Higgsfield, Runway, Suno and Mureka appear in the app only. Choose **Connect all
 
 New connections and reconnects share one persistent browser profile inside the app. A site may still ask you to select your Google account or approve access. Existing connections keep using their original profiles until they need sign-in again. **Disconnect** clears that service. The person menu’s **Forget shared sign-in…** clears shared sign-in sites, including Google, while keeping service domains. Opening a page in your regular browser uses that browser's separate session.
 
-Choose **Sync** to reload billing pages. The app also checks for updates every five minutes while the dashboard is active. The large balance includes available extras where reported. The bar tracks the plan allowance. **Details** shows the available breakdown, billing period, renewal or cancellation, credit reset times and extra limits. A monthly credit reset can occur during an annual subscription. Missing dates stay unknown. These website responses can change, and some services only provide a reset frequency.
+Choose **Sync** to reload billing pages. The app also checks for updates every five minutes while the dashboard is active. It loads up to two pages at once and finishes the current batch if you switch windows. You can still refresh widget accounts during a creative sync.
+
+The large balance includes available extras where reported. The bar tracks the plan allowance. **Details** shows the available breakdown, billing period, renewal or cancellation, credit reset times and extra limits. A monthly credit reset can occur during an annual subscription. Missing dates stay unknown. These website responses can change, and some services only provide a reset frequency.
 
 WebKit manages the sign-in data. The app observes selected usage and account fields on service pages and keeps the snapshot in a private file outside the widget App Group. It never imports cookies from your browser or credentials from MCP clients.
 

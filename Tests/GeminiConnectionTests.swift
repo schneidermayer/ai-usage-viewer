@@ -55,6 +55,9 @@ final class GeminiConnectionTests: XCTestCase {
                 req_id = msg.get('id')
                 method = msg.get('method')
                 methods.append(method)
+                # The client may close the session as soon as the response arrives.
+                if mode.startswith('local-'):
+                    open(os.path.join(os.path.dirname(__file__), 'local-methods'), 'w').write(','.join(methods))
                 if method in ('session/new', 'session/list'): record(method)
                 if method == 'initialize':
                     print(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'result': {'protocolVersion': 1}}), flush=True)
@@ -65,8 +68,6 @@ final class GeminiConnectionTests: XCTestCase {
                         print(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'error': {'code': -32000, 'message': 'Authentication required'}}), flush=True)
                     else:
                         print(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'result': {'sessions': []}}), flush=True)
-                    if mode.startswith('local-'):
-                        open(os.path.join(os.path.dirname(__file__), 'local-methods'), 'w').write(','.join(methods))
                 elif method == 'session/new':
                     if mode == 'unauthenticated':
                         print(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'error': {'code': -32000, 'message': 'Authentication required'}}), flush=True)

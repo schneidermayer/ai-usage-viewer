@@ -92,14 +92,10 @@ struct CodexUsageViewerApp: App {
             }
             CommandGroup(after: .newItem) {
                 Button("Refresh Usage") {
-                    Task {
-                        async let coding: Void = store.refresh()
-                        async let media: Void = mediaStore.refreshAll()
-                        _ = await (coding, media)
-                    }
+                    Task { await store.refreshUsage(with: mediaStore) }
                 }
-                    .keyboardShortcut("r")
-                    .disabled(store.isRefreshing || mediaStore.isRefreshing || store.isDemo)
+                .keyboardShortcut("r")
+                .disabled(!store.canRefreshUsage(with: mediaStore))
             }
         }
 
@@ -125,6 +121,7 @@ private struct DashboardHost: View {
 @MainActor
 final class CodexUsageViewerAppDelegate: NSObject, NSApplicationDelegate {
     weak var store: CodexUsageViewerStore?
+    func applicationDidBecomeActive(_ notification: Notification) { store?.appBecameActive() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) { store?.shutdown() }
 }

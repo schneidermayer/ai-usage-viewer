@@ -5,7 +5,6 @@ import Darwin
 @MainActor
 final class BackgroundHelperService: NSObject, BackgroundHelperProtocol {
     let store: CodexUsageViewerStore
-    private var refreshTask: Task<Void, Never>?
 
     init(store: CodexUsageViewerStore) { self.store = store }
 
@@ -19,7 +18,7 @@ final class BackgroundHelperService: NSObject, BackgroundHelperProtocol {
             }
             switch command {
             case .state: break
-            case .refresh: requestRefresh()
+            case .refresh: store.requestRefresh()
             case .connect(let accountID): await store.connect(accountID)
             case .cancelLogin: await store.cancelLogin()
             case .submitLoginCode(let accountID, let loginID, let code):
@@ -31,27 +30,10 @@ final class BackgroundHelperService: NSObject, BackgroundHelperProtocol {
             case .setExecutable(let provider, let path):
                 guard path.utf8.count <= 4_096 else { reply(Data()); return }
                 store.setExecutablePath(path, for: provider)
-                requestRefresh()
+                store.requestRefresh(afterCurrent: true)
             }
             reply((try? JSONEncoder().encode(store.backgroundState)) ?? Data())
         }
-    }
-
-    func requestRefresh() {
-        guard refreshTask == nil else { return }
-        refreshTask = Task {
-            while store.isRefreshing {
-                do { try await Task.sleep(for: .milliseconds(100)) }
-                catch { refreshTask = nil; return }
-            }
-            await store.refresh()
-            refreshTask = nil
-        }
-    }
-
-    func shutdown() {
-        refreshTask?.cancel()
-        store.shutdown()
     }
 }
 
@@ -90,14 +72,14 @@ enum CodexUsageViewerHelperMain {
         listener.resume()
 
         let wake = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in service.requestRefresh() }
+            Task { @MainActor in store.requestRefresh() }
         }
         // launchd sends SIGTERM on unregister/update; stop all app-owned workers first.
         let signals = [SIGTERM, SIGINT].map { number in
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler {
-                MainActor.assumeIsolated { service.shutdown(); widgetReloader.shutdown() }
+                MainActor.assumeIsolated { store.shutdown(); widgetReloader.shutdown() }
                 listener.invalidate()
                 exit(EXIT_SUCCESS)
             }
@@ -121,6 +103,7 @@ private final class WidgetReloadProcess {
     func reload() {
         if process != nil { pending = true; return }
         let child = Process()
+        child.qualityOfService = .utility
         child.executableURL = executable
         child.arguments = ["--reload-widgets"]
         child.standardInput = FileHandle.nullDevice

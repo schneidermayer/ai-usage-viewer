@@ -216,25 +216,17 @@ final class GeminiConnection: CodexAccountConnection {
         loginID = id
         loginState = nil
         loginCodeSubmitted = false
-        let deadline = Date().addingTimeInterval(requestTimeout)
         do {
-            while Date() < deadline {
-                try Task.checkCancellation()
-                guard loginID == id else { throw GeminiConnectionError.stopped }
-                if let url = Self.loginURL(in: process.data) {
-                    return try preparedLogin(id: id, url: url)
-                }
-                if process.overflow { throw GeminiConnectionError.invalidResponse }
-                if !process.process.isRunning {
-                    try await Task.sleep(for: .milliseconds(50))
-                    if let url = Self.loginURL(in: process.data) { return try preparedLogin(id: id, url: url) }
-                    throw GeminiConnectionError.loginFailed
-                }
-                try await Task.sleep(for: .milliseconds(25))
+            let url: URL = try await process.wait(timeout: requestTimeout, errors: GeminiConnectionError.self) { data, status in
+                if let url = Self.loginURL(in: data) { return url }
+                if status != nil { throw GeminiConnectionError.loginFailed }
+                return nil
             }
-            throw GeminiConnectionError.timedOut
+            guard loginID == id else { throw GeminiConnectionError.stopped }
+            return try preparedLogin(id: id, url: url)
         } catch {
             cleanup(process)
+            guard loginID == id else { throw error }
             loginProcess = nil
             loginID = nil
             loginState = nil
@@ -281,7 +273,7 @@ final class GeminiConnection: CodexAccountConnection {
                 self.loginProcess = nil; self.loginID = nil; self.loginState = nil; self.loginCodeSubmitted = false
             }
         }
-        let result = try await wait(process, timeout: loginTimeout)
+        let result = try await process.waitForExit(timeout: loginTimeout, errors: GeminiConnectionError.self)
         guard result.status == 0 else { throw GeminiConnectionError.loginFailed }
     }
 
@@ -439,7 +431,7 @@ final class GeminiConnection: CodexAccountConnection {
     private func runSystemUtility(_ executable: URL, arguments: [String], directory: URL) async throws -> (data: Data, status: Int32) {
         let captured = try start(arguments, executable: executable, directory: directory, unavailableError: GeminiConnectionError.keychainUnavailable)
         defer { cleanup(captured) }
-        return try await wait(captured, timeout: requestTimeout)
+        return try await captured.waitForExit(timeout: requestTimeout, errors: GeminiConnectionError.self)
     }
 
     private func start(
@@ -478,65 +470,26 @@ final class GeminiConnection: CodexAccountConnection {
     }
 
     private func waitForRPCResponse(id: Int, on process: ManagedProcess) async throws -> [String: Any] {
-        let attempt = generation, deadline = Date().addingTimeInterval(requestTimeout)
         var framer = CodexRPCFramer()
         var cursor = 0
-        while Date() < deadline {
-            try ensureCurrent(attempt)
-            guard processes[process.id] != nil else { throw GeminiConnectionError.stopped }
-            if process.overflow { throw GeminiConnectionError.invalidResponse }
-            if process.data.count > cursor {
-                let chunk = process.data.subdata(in: cursor..<process.data.count)
-                cursor = process.data.count
-                let lines = (try? framer.append(chunk)) ?? []
-                for line in lines {
-                    if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                       let responseID = object["id"] as? Int, responseID == id {
-                        return object
-                    }
+        return try await process.wait(timeout: requestTimeout, errors: GeminiConnectionError.self) { data, _ in
+            guard data.count > cursor else { return nil }
+            let chunk = data.subdata(in: cursor..<data.count)
+            cursor = data.count
+            for line in (try? framer.append(chunk)) ?? [] {
+                if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                   let responseID = object["id"] as? Int, responseID == id {
+                    return object
                 }
             }
-            if !process.process.isRunning {
-                try await Task.sleep(for: .milliseconds(50))
-                try ensureCurrent(attempt)
-                if process.data.count > cursor {
-                    let chunk = process.data.subdata(in: cursor..<process.data.count)
-                    cursor = process.data.count
-                    let lines = (try? framer.append(chunk)) ?? []
-                    for line in lines {
-                        if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                           let responseID = object["id"] as? Int, responseID == id {
-                            return object
-                        }
-                    }
-                }
-                throw GeminiConnectionError.stopped
-            }
-            try await Task.sleep(for: .milliseconds(20))
+            return nil
         }
-        throw GeminiConnectionError.timedOut
     }
 
     private func run(_ arguments: [String], directory: URL) async throws -> (data: Data, status: Int32) {
         let process = try start(arguments, directory: directory)
         defer { cleanup(process) }
-        return try await wait(process, timeout: requestTimeout)
-    }
-
-    private func wait(_ process: ManagedProcess, timeout: TimeInterval) async throws -> (data: Data, status: Int32) {
-        let attempt = generation, deadline = Date().addingTimeInterval(timeout)
-        while process.process.isRunning {
-            try ensureCurrent(attempt)
-            guard processes[process.id] != nil else { throw GeminiConnectionError.stopped }
-            if process.overflow { throw GeminiConnectionError.invalidResponse }
-            guard Date() < deadline else { throw GeminiConnectionError.timedOut }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        try await Task.sleep(for: .milliseconds(50))
-        try ensureCurrent(attempt)
-        guard processes[process.id] != nil else { throw GeminiConnectionError.stopped }
-        guard !process.overflow else { throw GeminiConnectionError.invalidResponse }
-        return (process.data, process.process.terminationStatus)
+        return try await process.waitForExit(timeout: requestTimeout, errors: GeminiConnectionError.self)
     }
 
     private func cleanup(_ process: ManagedProcess) {
@@ -776,7 +729,7 @@ enum GeminiUsageParser {
     }
 }
 
-enum GeminiConnectionError: LocalizedError, Equatable {
+enum GeminiConnectionError: LocalizedError, Equatable, ManagedProcessError {
     case invalidAccount, unavailable, invalidResponse, signInRequired, keychainUnavailable
     case stopped, timedOut, loginInProgress, loginFailed, logoutFailed
     case invalidLoginCode, loginCodeMismatch, loginCodeAlreadySubmitted, readOnly

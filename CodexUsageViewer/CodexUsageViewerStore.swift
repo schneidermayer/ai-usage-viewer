@@ -3,7 +3,7 @@ import Combine
 import Foundation
 import WidgetKit
 
-struct PendingLogin: Identifiable, Codable, Sendable {
+struct PendingLogin: Identifiable, Codable, Equatable, Sendable {
     var id: String
     var accountName: String
     var authURL: URL?
@@ -33,6 +33,7 @@ struct CodexUsageViewerStoreDependencies {
     var geminiCredentialExists: (String) -> Bool = { GeminiConnection.credentialExists(accountID: $0) }
     var readLocalGeminiIdentity: (URL) async throws -> CodexIdentity? = { _ in nil }
     var removeCredentials: (String, AccountProvider) async throws -> Void = { _, _ in }
+    var waitForPoll: (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
 
     func locateExecutable(for provider: AccountProvider, override: String?) -> URL? {
         switch provider {
@@ -94,7 +95,7 @@ struct CodexUsageViewerStoreDependencies {
 
 @MainActor
 final class CodexUsageViewerStore: ObservableObject {
-    private struct LocalIdentityState {
+    private struct LocalIdentityState: Equatable {
         var email: String?
         var checkedAt: Date?
         var status: String?
@@ -120,13 +121,16 @@ final class CodexUsageViewerStore: ObservableObject {
     private let managesChromeProfiles: Bool
     private let background: (any BackgroundServing)?
     private let backgroundService: BackgroundServiceRegistration?
-    private var applyingBackgroundState = false
     private var backgroundRequestID = 0
     private var appliedBackgroundRequestID = 0
     private var stopped = false
     private var connections: [String: any CodexAccountConnection] = [:]
     private var liveAccounts: [AccountSnapshot]
+    private var lastSavedSnapshot: UsageSnapshot
+    private let startsPolling: Bool
     private var pollTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var refreshAfterCurrent = false
     private var loginTask: Task<Void, Never>?
     private var activeLoginID: String?
     private var loginAttemptID: UUID?
@@ -172,7 +176,6 @@ final class CodexUsageViewerStore: ObservableObject {
 
     func setExecutablePath(_ path: String, for provider: AccountProvider) {
         executablePaths[provider] = path
-        guard !applyingBackgroundState else { return }
         preferences.set(path, forKey: Self.preferenceKey(for: provider))
         if background != nil {
             Task { await sendToBackground(.setExecutable(provider: provider, path: path)) }
@@ -242,6 +245,7 @@ final class CodexUsageViewerStore: ObservableObject {
          managesChromeProfiles: Bool = true) {
         self.dependencies = dependencies
         self.preferences = preferences
+        self.startsPolling = startsPolling
         self.managesChromeProfiles = managesChromeProfiles
         self.background = background
         backgroundService = managesBackgroundService ? BackgroundServiceRegistration() : nil
@@ -260,6 +264,7 @@ final class CodexUsageViewerStore: ObservableObject {
         }
 
         let cachedSnapshot = SharedSnapshotStore.normalized(dependencies.loadSnapshot())
+        lastSavedSnapshot = cachedSnapshot
         var cached = cachedSnapshot.accounts
         // Check app-owned credential existence, without reading tokens.
         for index in cached.indices where cached[index].state == .disconnected {
@@ -280,20 +285,14 @@ final class CodexUsageViewerStore: ObservableObject {
             accounts = UsageSnapshot.preview.accounts
         }
         updateAllLocalMatchStatuses()
-        if startsPolling {
+        guard startsPolling else { return }
+        if background != nil {
             pollTask = Task { [weak self] in
                 await self?.backgroundService?.registerIfNeeded()
-                while !Task.isCancelled {
-                    if self?.background != nil {
-                        await self?.sendToBackground(.state)
-                    } else {
-                        await self?.refresh()
-                    }
-                    let interval = self?.background == nil ? CodexUsageViewerConstants.refreshInterval : 2
-                    do { try await Task.sleep(for: .seconds(interval)) }
-                    catch { return }
-                }
+                await self?.sendToBackground(.state)
             }
+        } else {
+            requestRefresh()
         }
     }
 
@@ -364,24 +363,122 @@ final class CodexUsageViewerStore: ObservableObject {
     func refresh() async {
         guard !stopped, !isDemo, !isRefreshing, !isChangingAccounts else { return }
         if background != nil { await sendToBackground(.refresh); return }
-        for provider in AccountProvider.allCases {
-            availableProviders[provider] = dependencies.locateExecutable(for: provider, override: executablePath(for: provider)) != nil
+        requestRefresh()
+        await refreshTask?.value
+    }
+
+    /// The helper has one timer. Wake, manual and periodic requests share an in-flight
+    /// pass. A changed CLI needs a fresh pass even if the old one was still running.
+    func requestRefresh(afterCurrent: Bool = false) {
+        guard !stopped, background == nil, !isDemo else { return }
+        guard !isRefreshing else {
+            if afterCurrent { refreshAfterCurrent = true }
+            return
         }
+        startRefresh()
+    }
+
+    private struct Retry {
+        let accountIDs: Set<String>
+        let nextRegular: Date
+    }
+
+    private func startRefresh(retry: Retry? = nil) {
+        pollTask?.cancel()
+        pollTask = nil
         isRefreshing = true
-        defer { isRefreshing = false }
-        async let codexLocal: Void = refreshLocalIdentity(for: .codex)
-        async let claudeLocal: Void = refreshLocalIdentity(for: .claude)
-        async let geminiLocal: Void = refreshLocalIdentity(for: .gemini)
-        for id in accounts.map(\.id) {
-            guard let account = accounts.first(where: { $0.id == id }),
-                  account.state != .disconnected, login?.id != id else { continue }
-            await refreshAccount(id)
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            let failed = await refreshAccounts(retrying: retry?.accountIDs)
+            isRefreshing = false
+            refreshTask = nil
+            guard !stopped else { return }
+            if refreshAfterCurrent {
+                refreshAfterCurrent = false
+                requestRefresh()
+                return
+            }
+            guard startsPolling else { return }
+            let interval = CodexUsageViewerConstants.refreshInterval
+            let retryDelay: TimeInterval = 30
+            if retry == nil, !failed.isEmpty {
+                let retry = Retry(accountIDs: failed, nextRegular: dependencies.now().addingTimeInterval(interval))
+                schedulePoll(after: retryDelay, retry: retry)
+            } else {
+                // One early retry at most, without pushing healthy accounts back another full interval.
+                let remaining = retry?.nextRegular.timeIntervalSince(dependencies.now()) ?? interval
+                schedulePoll(after: min(interval, max(retryDelay, remaining)))
+            }
         }
-        await codexLocal
-        await claudeLocal
-        await geminiLocal
+    }
+
+    private func schedulePoll(after delay: TimeInterval, retry: Retry? = nil) {
+        pollTask?.cancel()
+        pollTask = Task { [weak self, wait = dependencies.waitForPoll] in
+            do { try await wait(delay) } catch { return }
+            guard let self, !Task.isCancelled, !stopped else { return }
+            pollTask = nil
+            if background != nil {
+                await sendToBackground(.state)
+            } else if let retry, retry.nextRegular > dependencies.now() {
+                startRefresh(retry: retry)
+            } else {
+                requestRefresh()
+            }
+        }
+    }
+
+    private func refreshAccounts(retrying ids: Set<String>?) async -> Set<String> {
+        guard !stopped, !isChangingAccounts, !isDemo else { return [] }
+        let targets = accounts.filter { account in
+            guard account.state != .disconnected, login?.id != account.id else { return false }
+            guard let ids else { return true }
+            return ids.contains(account.id) && account.isConnected && account.issue != nil
+        }
+        let providers = AccountProvider.allCases.filter { provider in
+            if ids == nil { return true }
+            return targets.contains { $0.provider == provider } && localIdentities[provider]?.checkedAt == nil
+        }
+        if ids == nil {
+            for provider in providers {
+                availableProviders[provider] = dependencies.locateExecutable(for: provider, override: executablePath(for: provider)) != nil
+            }
+        }
+        // Normal passes publish once. Give widgets completed results sooner if a
+        // remaining CLI or identity lookup runs up against its timeout.
+        let interimSave = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard let self, !Task.isCancelled, accounts != lastSavedSnapshot.accounts else { return }
+            persist()
+        }
+        defer { interimSave.cancel() }
+
+        // Fill up to three slots with usage first, then use freed slots for local badges.
+        // Every account has a separate connection and all mutations stay on the main actor.
+        var failed = Set<String>()
+        await withTaskGroup(of: String?.self) { group in
+            for id in targets.map(\.id) {
+                group.addTask { [self] in await refreshAccount(id) }
+            }
+            var running = targets.count
+            for provider in providers {
+                if running == CodexUsageViewerConstants.accountIDs.count {
+                    if let result = await group.next(), let id = result { failed.insert(id) }
+                    running -= 1
+                }
+                group.addTask { [self] in
+                    await refreshLocalIdentity(for: provider)
+                    return nil
+                }
+                running += 1
+            }
+            for await id in group {
+                if let id { failed.insert(id) }
+            }
+        }
         updateAllLocalMatchStatuses()
         persist()
+        return failed
     }
 
     private func refreshLocalIdentity(for provider: AccountProvider) async {
@@ -456,18 +553,38 @@ final class CodexUsageViewerStore: ObservableObject {
         localIdentities[provider] = state
     }
 
-    private func refreshAccount(_ id: String) async {
-        guard !busyAccountIDs.contains(id), !pendingDisconnectIDs.contains(id),
-              let index = accounts.firstIndex(where: { $0.id == id }) else { return }
+    /// Only transient usage failures are eligible for the early retry. Authentication,
+    /// configuration and rate-limit errors wait for user action or the next regular pass.
+    private static func canRetry(_ error: Error) -> Bool {
+        switch error {
+        case CodexConnectionError.timedOut, CodexConnectionError.requestFailed(-32603),
+             ClaudeConnectionError.timedOut, ClaudeConnectionError.network, GeminiConnectionError.timedOut:
+            return true
+        case ClaudeConnectionError.http(let status): return (500...599).contains(status)
+        default: return false
+        }
+    }
+
+    /// Returns the account ID only when this attempt should be retried.
+    @discardableResult
+    private func refreshAccount(_ id: String, completingLogin: Bool = false) async -> String? {
+        guard !stopped, !Task.isCancelled, completingLogin || login?.id != id,
+              !busyAccountIDs.contains(id), !pendingDisconnectIDs.contains(id),
+              let index = accounts.firstIndex(where: { $0.id == id }),
+              completingLogin || accounts[index].state != .disconnected else { return nil }
         busyAccountIDs.insert(id)
         defer { busyAccountIDs.remove(id) }
+        let provider = accounts[index].provider
+        let path = executablePath(for: provider)
         do {
             let worker = try connection(for: id)
-            guard let identity = try await worker.account(), identity.type == accounts[index].provider.identityType else {
+            let result = try await worker.account()
+            guard !stopped, connections[id] === worker else { return nil }
+            guard let identity = result, identity.type == accounts[index].provider.identityType else {
                 accounts[index].state = .needsSignIn
                 accounts[index].clearUsage()
                 accounts[index].issue = "Sign in to reconnect this account."
-                return
+                return nil
             }
             if accounts[index].email != identity.email || accounts[index].plan != identity.planType {
                 accounts[index].clearUsage()
@@ -477,12 +594,15 @@ final class CodexUsageViewerStore: ObservableObject {
             accounts[index].fullName = identity.fullName
             accounts[index].state = .connected
             let limits = try await worker.readLimits()
+            guard !stopped, connections[id] === worker else { return nil }
             accounts[index].buckets = limits.buckets
             accounts[index].resetCredits = limits.rateLimitResetCredits
             accounts[index].fableResetCredits = limits.fableResetCredits
             accounts[index].updatedAt = dependencies.now()
             accounts[index].issue = nil
+            return nil
         } catch {
+            guard !stopped, !Task.isCancelled, path == executablePath(for: provider) else { return nil }
             accounts[index].issue = error.localizedDescription
             if let claudeError = error as? ClaudeConnectionError,
                claudeError == .signInRequired || claudeError == .subscriptionRequired {
@@ -494,6 +614,7 @@ final class CodexUsageViewerStore: ObservableObject {
                 accounts[index].clearUsage()
             }
             // Transient failures preserve the last successful snapshot with its original age.
+            return accounts[index].isConnected && Self.canRetry(error) ? id : nil
         }
     }
 
@@ -528,7 +649,7 @@ final class CodexUsageViewerStore: ObservableObject {
                 if let index = accounts.firstIndex(where: { $0.id == accountID }) {
                     accounts[index] = AccountSnapshot(id: accountID, name: accounts[index].name, state: .needsSignIn, provider: accounts[index].provider)
                 }
-                await refreshAccount(accountID)
+                await refreshAccount(accountID, completingLogin: true)
                 await refreshLocalIdentity(for: account.provider)
                 persist()
                 if accounts.first(where: { $0.id == accountID })?.isConnected == true {
@@ -607,7 +728,7 @@ final class CodexUsageViewerStore: ObservableObject {
         await task?.value
         loginTask = nil
         if !isDemo, !pendingDisconnectIDs.contains(accountID) {
-            await refreshAccount(accountID)
+            await refreshAccount(accountID, completingLogin: true)
             if let index = accounts.firstIndex(where: { $0.id == accountID }), accounts[index].email == nil, accounts[index].state == .needsSignIn {
                 accounts[index].state = .disconnected
                 accounts[index].issue = nil
@@ -664,6 +785,7 @@ final class CodexUsageViewerStore: ObservableObject {
     func shutdown() {
         stopped = true
         pollTask?.cancel()
+        refreshTask?.cancel()
         background?.shutdown()
         loginTask?.cancel()
         localLookupIDs.removeAll()
@@ -673,12 +795,18 @@ final class CodexUsageViewerStore: ObservableObject {
     /// Only the helper publishes widget snapshots; the app never opens account workers.
     func sendToBackground(_ command: BackgroundCommand) async {
         guard !stopped, let background else { return }
+        defer {
+            if startsPolling, !stopped {
+                let active = NSApp?.isActive == true
+                let busy = isRefreshing || login != nil || !busyAccountIDs.isEmpty
+                schedulePoll(after: busy ? 1 : (active ? 10 : 60))
+            }
+        }
         if let service = backgroundService {
-            backgroundNeedsApproval = service.needsApproval
+            let needsApproval = service.needsApproval
+            if backgroundNeedsApproval != needsApproval { backgroundNeedsApproval = needsApproval }
             if let issue = service.issue {
-                backgroundConnected = false
-                backgroundStatus = issue
-                errorMessage = issue
+                backgroundFailed(issue)
                 return
             }
         }
@@ -688,33 +816,51 @@ final class CodexUsageViewerStore: ObservableObject {
             let state = try await background.send(command)
             guard !stopped, requestID >= appliedBackgroundRequestID else { return }
             appliedBackgroundRequestID = requestID
-            liveAccounts = state.snapshot.accounts
-            if !isDemo { accounts = liveAccounts }
-            localIdentities[.codex] = LocalIdentityState(email: state.snapshot.localCodexEmail, checkedAt: state.snapshot.localCodexCheckedAt, status: state.localCodexStatus)
-            localIdentities[.claude] = LocalIdentityState(email: state.snapshot.localClaudeEmail, checkedAt: state.snapshot.localClaudeCheckedAt, status: state.localClaudeStatus)
-            localIdentities[.gemini] = LocalIdentityState(email: state.snapshot.localGeminiEmail, checkedAt: state.snapshot.localGeminiCheckedAt, status: state.localGeminiStatus)
-            isRefreshing = state.isRefreshing
-            busyAccountIDs = Set(state.busyAccountIDs)
-            login = state.login
-            availableProviders[.codex] = state.availableCodex
-            availableProviders[.claude] = state.availableClaude
-            availableProviders[.gemini] = state.availableGemini
-            errorMessage = state.errorMessage
-            applyingBackgroundState = true
-            executablePaths[.codex] = state.codexPath
-            executablePaths[.claude] = state.claudePath
-            executablePaths[.gemini] = state.geminiPath
-            applyingBackgroundState = false
+            apply(state)
+        } catch {
+            guard !stopped, !Task.isCancelled, requestID >= appliedBackgroundRequestID else { return }
+            appliedBackgroundRequestID = requestID
+            backgroundFailed("Background helper unavailable. Reopen the app or check Login Items in System Settings.")
+        }
+    }
+
+    func appBecameActive() {
+        guard !stopped, startsPolling, background != nil, backgroundConnected, pollTask != nil else { return }
+        schedulePoll(after: 0)
+    }
+
+    private func backgroundFailed(_ message: String) {
+        if backgroundConnected { backgroundConnected = false }
+        if isRefreshing { isRefreshing = false }
+        if !busyAccountIDs.isEmpty { busyAccountIDs = [] }
+        if backgroundStatus != message { backgroundStatus = message }
+        if errorMessage != message { errorMessage = message }
+    }
+
+    // @Published invalidates the entire dashboard even on identical assignments.
+    private func apply(_ state: BackgroundState) {
+        let snapshot = state.snapshot
+        liveAccounts = snapshot.accounts
+        if !isDemo, accounts != liveAccounts { accounts = liveAccounts }
+        let identities: [AccountProvider: LocalIdentityState] = [
+            .codex: .init(email: snapshot.localCodexEmail, checkedAt: snapshot.localCodexCheckedAt, status: state.localCodexStatus),
+            .claude: .init(email: snapshot.localClaudeEmail, checkedAt: snapshot.localClaudeCheckedAt, status: state.localClaudeStatus),
+            .gemini: .init(email: snapshot.localGeminiEmail, checkedAt: snapshot.localGeminiCheckedAt, status: state.localGeminiStatus)
+        ]
+        let available: [AccountProvider: Bool] = [.codex: state.availableCodex, .claude: state.availableClaude, .gemini: state.availableGemini]
+        let paths: [AccountProvider: String] = [.codex: state.codexPath, .claude: state.claudePath, .gemini: state.geminiPath]
+        let busy = Set(state.busyAccountIDs)
+        if localIdentities != identities { localIdentities = identities }
+        if availableProviders != available { availableProviders = available }
+        if executablePaths != paths { executablePaths = paths }
+        if isRefreshing != state.isRefreshing { isRefreshing = state.isRefreshing }
+        if busyAccountIDs != busy { busyAccountIDs = busy }
+        if login != state.login { login = state.login }
+        if errorMessage != state.errorMessage { errorMessage = state.errorMessage }
+        if !backgroundConnected {
             backgroundStatus = "Active · updates continue after you quit the app."
             backgroundNeedsApproval = false
             backgroundConnected = true
-        } catch {
-            guard !stopped, requestID >= appliedBackgroundRequestID else { return }
-            appliedBackgroundRequestID = requestID
-            backgroundConnected = false
-            isRefreshing = false
-            backgroundStatus = "Background helper unavailable. Reopen the app or check Login Items in System Settings."
-            errorMessage = backgroundStatus
         }
     }
 
@@ -756,8 +902,12 @@ final class CodexUsageViewerStore: ObservableObject {
     private func persist() {
         guard !stopped, background == nil, !isDemo else { return }
         liveAccounts = accounts
+        var snapshot = makeSnapshot(at: lastSavedSnapshot.savedAt)
+        guard snapshot != lastSavedSnapshot else { return }
+        snapshot.savedAt = dependencies.now()
         do {
-            try dependencies.saveSnapshot(makeSnapshot(at: dependencies.now()))
+            try dependencies.saveSnapshot(snapshot)
+            lastSavedSnapshot = snapshot
             dependencies.reloadWidgets()
         } catch { errorMessage = error.localizedDescription }
     }

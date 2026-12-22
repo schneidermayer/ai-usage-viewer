@@ -76,7 +76,7 @@ struct MediaServicesSection: View {
                     MediaServiceCard(
                         account: account,
                         isDemo: isDemo,
-                        isRefreshing: store.refreshingProviders.contains(account.provider),
+                        isRefreshing: !isDemo && store.refreshingProviders.contains(account.provider),
                         openSignIn: { store.activeSignIn = MediaSignInRequest(providers: [account.provider]) },
                         refresh: { Task { await store.refresh(account.provider) } },
                         disconnect: { disconnecting = account.provider }
@@ -88,7 +88,7 @@ struct MediaServicesSection: View {
             guard !isDemo, scenePhase == .active else { return }
             while !Task.isCancelled {
                 await store.refreshAll(onlyIfNeeded: true)
-                do { try await Task.sleep(for: .seconds(300)) } catch { return }
+                do { try await Task.sleep(for: .seconds(MediaRefreshQueue.interval)) } catch { return }
             }
         }
         .confirmationDialog("Forget shared sign-in?", isPresented: $forgettingSignIn, titleVisibility: .visible) {
@@ -231,7 +231,7 @@ private struct MediaServiceCard: View {
                 if let total = account.formattedTotal, !stale, !hasExtras {
                     Text("/ \(total)").fontWeight(.medium).monospacedDigit()
                 }
-                Text(stale ? "Refresh needed" : account.creditsUnit ?? "credits")
+                Text(stale ? (isRefreshing ? "Syncing…" : "Refresh needed") : account.creditsUnit ?? "credits")
                     .lineLimit(1)
             }
             .font(.system(size: 11))
@@ -254,7 +254,8 @@ private struct MediaServiceCard: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             } else {
-                Text(account.issue ?? (stale ? "Sync to check the balance" : "Allowance unavailable"))
+                Text(stale && isRefreshing ? CodexUsageViewerFormatting.updated(account.updatedAt, now: now)
+                     : account.issue ?? (stale ? "Sync to check the balance" : "Allowance unavailable"))
                     .foregroundStyle(.secondary)
                     .font(.caption)
                     .frame(minHeight: 22)
@@ -398,7 +399,8 @@ private struct MediaUsageDetails: View {
             date("Renews", billing?.renewsAt)
             if billing?.endsAt != billing?.periodEnd { date("Ends", billing?.endsAt) }
             Divider()
-            if !account.isStale(at: now) {
+            let stale = account.isStale(at: now)
+            if !stale {
                 row("Available", account.formattedRemaining.map { "\($0) \(account.creditsUnit ?? "credits")" } ?? "Not reported")
                 amount("Plan allowance", account.creditsTotal)
                 amount("Plan balance", credits?.planRemaining)
@@ -422,12 +424,16 @@ private struct MediaUsageDetails: View {
                     }
                 }
             } else {
+                if let remaining = account.formattedRemaining, let updated = account.updatedAt, updated <= now {
+                    row("Last reported", "\(remaining) \(account.creditsUnit ?? "credits")")
+                }
+                date("Reported at", account.updatedAt)
                 Text("Refresh to check current balances.").foregroundStyle(.secondary)
             }
             row(account.resetLabel, credits?.resetsAt?.formatted() ?? account.resetFallback)
             Divider()
             if let issue = account.issue { Text(issue).foregroundStyle(.secondary) }
-            date("Updated", account.updatedAt)
+            if !stale { date("Updated", account.updatedAt) }
         }
         .font(.callout)
         .padding(18)

@@ -262,6 +262,43 @@ struct MediaServiceAccount: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// One queue for automatic and explicit syncs. A page keeps its own provider and
+/// sign-in snapshot while it waits for one of the two WebKit slots.
+struct MediaRefreshQueue {
+    static let interval: TimeInterval = 300
+    private var waiting: [MediaServiceAccount] = []
+    private var running: Set<MediaServiceProvider> = []
+    private var lastAttempt: [MediaServiceProvider: Date] = [:]
+
+    var providers: Set<MediaServiceProvider> { running.union(waiting.map(\.provider)) }
+
+    mutating func enqueue(_ accounts: [MediaServiceAccount], onlyIfNeeded: Bool, at now: Date = .now) {
+        for account in accounts where account.isConnected && !providers.contains(account.provider) {
+            if onlyIfNeeded {
+                // A failed sync leaves updatedAt untouched. Switching windows must not
+                // immediately start another round of page loads for the same failure.
+                if let attempt = lastAttempt[account.provider],
+                   (0..<60).contains(now.timeIntervalSince(attempt)) { continue }
+                if let updated = account.updatedAt, !account.isStale(at: now),
+                   now.timeIntervalSince(updated) < Self.interval { continue }
+            }
+            waiting.append(account)
+        }
+    }
+
+    mutating func next() -> MediaServiceAccount? {
+        guard running.count < 2, !waiting.isEmpty else { return nil }
+        let account = waiting.removeFirst()
+        running.insert(account.provider)
+        return account
+    }
+
+    mutating func finish(_ provider: MediaServiceProvider, at now: Date = .now) {
+        running.remove(provider)
+        lastAttempt[provider] = now
+    }
+}
+
 /// App-only private storage for creative service snapshots. Never written to the App Group or widgets.
 enum MediaServiceStorage {
     static var defaultFileURL: URL {

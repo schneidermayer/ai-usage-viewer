@@ -22,6 +22,15 @@ extension AccountSnapshot {
         usage(for: weeklyWindow, at: date)
     }
 
+    /// Historical context for the app only. A failed or stale reading never becomes current again.
+    func lastReportedRemainingPercent(for window: QuotaWindow, at date: Date) -> Int? {
+        guard isConnected, issue != nil || isStale(at: date),
+              let updatedAt, updatedAt <= date,
+              let reset = window.resetDate, reset > date,
+              window.usedPercent.isFinite, window.usedPercent >= 0 else { return nil }
+        return window.remainingPercent
+    }
+
     func usage(for window: QuotaWindow?, at date: Date = .now) -> QuotaUsageState {
         switch state {
         case .disconnected: return .disconnected

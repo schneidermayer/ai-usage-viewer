@@ -6,5 +6,6 @@
 <key>MachServices</key><dict><key>com.inndevs.codexusageviewer.helper</key><true/></dict>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>
-<key>ProcessType</key><string>Background</string>
+<!-- Background can starve the helper and its CLI workers past their request deadlines. -->
+<key>ProcessType</key><string>Standard</string>
 </dict></plist>

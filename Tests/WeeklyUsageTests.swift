@@ -53,6 +53,42 @@ final class WeeklyUsageTests: XCTestCase {
         XCTAssertEqual(value.weeklyUsage(at: now), .unavailable)
     }
 
+    func testFailedOrStaleReadingIsOnlyAvailableAsHistoryUntilReset() {
+        let window = weekly(seconds: 900)
+        var value = account(primary: window, secondary: nil)
+        XCTAssertNil(value.lastReportedRemainingPercent(for: window, at: now))
+
+        value.issue = "Timed out"
+        XCTAssertEqual(value.lastReportedRemainingPercent(for: window, at: now), 58)
+        XCTAssertNil(value.weeklyUsage(at: now).window)
+        XCTAssertNil(value.lastReportedRemainingPercent(for: window, at: now.addingTimeInterval(900)))
+
+        value.issue = nil
+        let staleDate = now.addingTimeInterval(601)
+        XCTAssertEqual(value.lastReportedRemainingPercent(for: window, at: staleDate), 58)
+        XCTAssertEqual(value.weeklyUsage(at: staleDate), .stale)
+        XCTAssertNil(value.lastReportedRemainingPercent(for: window, at: now.addingTimeInterval(900)))
+    }
+
+    func testHistoryRequiresConnectedAccountValidReadingAndKnownDates() {
+        var window = weekly()
+        var value = account(primary: window, secondary: nil)
+        value.issue = "Timed out"
+        value.state = .needsSignIn
+        XCTAssertNil(value.lastReportedRemainingPercent(for: window, at: now))
+        value.state = .connected
+        value.updatedAt = nil
+        XCTAssertNil(value.lastReportedRemainingPercent(for: window, at: now))
+        value.updatedAt = now.addingTimeInterval(120)
+        XCTAssertNil(value.lastReportedRemainingPercent(for: window, at: now))
+        value.updatedAt = now
+        window.usedPercent = .nan
+        XCTAssertNil(value.lastReportedRemainingPercent(for: window, at: now))
+        window.usedPercent = 42
+        window.resetsAt = nil
+        XCTAssertNil(value.lastReportedRemainingPercent(for: window, at: now))
+    }
+
     func testSessionResetUsesItsOwnDurationAndRejectsUnknownOrExpiredTime() throws {
         var window = QuotaWindow(usedPercent: 95, windowDurationMins: 300, resetsAt: 1_900_009_000)
         let progress = try XCTUnwrap(QuotaResetProgress(window: window, at: now))

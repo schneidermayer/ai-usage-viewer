@@ -3,7 +3,7 @@ import XCTest
 @testable import CodexUsageViewerCore
 
 @MainActor
-private final class Deferred<Value> {
+private final class Deferred<Value: Sendable> {
     private var continuation: CheckedContinuation<Value, Error>?
     func wait() async throws -> Value {
         try await withCheckedThrowingContinuation { continuation = $0 }
@@ -82,9 +82,12 @@ final class CodexStoreTests: XCTestCase {
         var cached: UsageSnapshot
         var removedCredentials: [(String, AccountProvider)] = []
         var removeHandler: (() async throws -> Void)?
+        var delays: [TimeInterval] = []
+        var nextPoll: Deferred<Void>?
         var store: CodexUsageViewerStore!
 
-        init(connected: Bool = true, arguments: [String] = [], profiles: [ChromeProfile] = [], savedProfile: String? = nil) {
+        init(connected: Bool = true, arguments: [String] = [], profiles: [ChromeProfile] = [],
+             savedProfile: String? = nil, startsPolling: Bool = false) {
             preferences = UserDefaults(suiteName: suite)!
             if let savedProfile { preferences.set(["account-1": savedProfile], forKey: "chromeProfiles") }
             var accounts = AccountSnapshot.emptyAccounts
@@ -115,8 +118,18 @@ final class CodexStoreTests: XCTestCase {
                 removeCredentials: { [unowned self] id, provider in
                     try await removeHandler?()
                     removedCredentials.append((id, provider))
+                },
+                waitForPoll: { [weak self] delay in
+                    self?.delays.append(delay)
+                    if let gate = self?.nextPoll {
+                        self?.nextPoll = nil
+                        try await gate.wait()
+                    } else {
+                        try await Task.sleep(for: .seconds(delay))
+                    }
                 })
-            store = CodexUsageViewerStore(dependencies: dependencies, preferences: preferences, arguments: arguments)
+            store = CodexUsageViewerStore(dependencies: dependencies, preferences: preferences,
+                                          startsPolling: startsPolling, arguments: arguments)
         }
 
         func finish() {
@@ -146,6 +159,109 @@ final class CodexStoreTests: XCTestCase {
         XCTAssertNil(account.updatedAt)
         XCTAssertNotNil(account.issue)
         XCTAssertEqual(harness.saved.last?.accounts[0], account)
+    }
+
+    func testSlowSlotDoesNotBlockOtherAccountsAndRepeatedRequestsShareOneRefresh() async {
+        let harness = Harness()
+        defer { harness.finish() }
+        let gate = Deferred<RateLimitsResponse>()
+        harness.worker.limitsHandler = { try await gate.wait() }
+        let second = StoreConnectionFixture()
+        harness.workers["account-2"] = second
+        harness.store.accounts[1].state = .connected
+        harness.store.accounts[2] = AccountSnapshot(id: "account-3", name: "Claude", state: .connected, provider: .claude)
+        harness.claudeWorker.identity = CodexIdentity(email: "third@fixture.test", planType: "pro", type: "claude")
+        harness.store.requestRefresh()
+        XCTAssertTrue(harness.store.backgroundState.isRefreshing)
+        await eventually {
+            harness.worker.limitsCalls == 1 && harness.store.accounts[1].updatedAt == harness.now
+                && harness.store.accounts[2].updatedAt == harness.now
+        }
+        XCTAssertEqual(harness.store.busyAccountIDs, ["account-1"])
+        harness.store.requestRefresh()
+        harness.store.requestRefresh()
+        gate.succeed(StoreConnectionFixture.limits)
+        await eventually { !harness.store.isRefreshing }
+        XCTAssertEqual([harness.worker.limitsCalls, second.limitsCalls, harness.claudeWorker.limitsCalls], [1, 1, 1])
+        XCTAssertEqual(harness.widgetReloads, 1)
+        XCTAssertEqual(harness.saved.last?.accounts, harness.store.accounts)
+    }
+
+    func testChangedExecutableQueuesOnlyOneFollowUpAndDiscardsOldResult() async {
+        let harness = Harness()
+        defer { harness.finish() }
+        let gate = Deferred<RateLimitsResponse>()
+        harness.worker.limitsHandler = { try await gate.wait() }
+        harness.store.requestRefresh()
+        await eventually { harness.worker.limitsCalls == 1 }
+        let replacement = StoreConnectionFixture()
+        harness.workers["account-1"] = replacement
+        harness.store.codexPath = "/new/codex"
+        harness.store.requestRefresh(afterCurrent: true)
+        harness.store.requestRefresh(afterCurrent: true)
+        var obsolete = StoreConnectionFixture.limits
+        obsolete.rateLimits.primary?.usedPercent = 99
+        gate.succeed(obsolete)
+        await eventually { !harness.store.isRefreshing }
+        XCTAssertEqual(replacement.limitsCalls, 1)
+        XCTAssertFalse(harness.saved.contains { $0.accounts[0].primaryBucket?.primary?.usedPercent == 99 })
+    }
+
+    func testOnlyTransientFailuresRetryOnceAndHealthySlotsKeepTheirSchedule() async {
+        let harness = Harness(startsPolling: true)
+        defer { harness.finish() }
+        let gate = Deferred<Void>()
+        harness.nextPoll = gate
+        harness.worker.limitsHandler = { throw CodexConnectionError.requestFailed(-32603) }
+        harness.store.accounts[1] = AccountSnapshot(id: "account-2", name: "Claude", state: .connected, provider: .claude)
+        harness.claudeWorker.identity = CodexIdentity(email: "claude@fixture.test", planType: "pro", type: "claude")
+        harness.claudeWorker.limitsHandler = { throw ClaudeConnectionError.timedOut }
+        let healthy = StoreConnectionFixture()
+        harness.workers["account-3"] = healthy
+        harness.store.accounts[2].state = .connected
+        await eventually { harness.delays == [30] }
+        XCTAssertNotNil(harness.saved.last?.accounts[0].issue)
+        harness.now.addTimeInterval(30)
+        harness.claudeWorker.limitsHandler = nil
+        gate.succeed(())
+        await eventually { harness.delays.count == 2 }
+        XCTAssertEqual(harness.delays, [30, 150])
+        XCTAssertEqual([harness.worker.limitsCalls, harness.claudeWorker.limitsCalls, healthy.limitsCalls], [2, 2, 1])
+        XCTAssertEqual(harness.localReadCalls, 1)
+        XCTAssertEqual(harness.localClaudeReadCalls, 1)
+        XCTAssertNotNil(harness.store.accounts[0].issue)
+        XCTAssertNil(harness.store.accounts[1].issue)
+        XCTAssertEqual(harness.store.accounts[1].updatedAt, harness.now)
+    }
+
+    func testSignInRequiredOrRateLimitedDoesNotTriggerEarlyRetry() async {
+        let harness = Harness(startsPolling: true)
+        defer { harness.finish() }
+        harness.worker.identity = nil
+        harness.store.accounts[1] = AccountSnapshot(id: "account-2", name: "Claude", state: .connected, provider: .claude)
+        harness.claudeWorker.identity = CodexIdentity(email: "claude@fixture.test", planType: "pro", type: "claude")
+        harness.claudeWorker.limitsHandler = { throw ClaudeConnectionError.http(429) }
+        await eventually { !harness.delays.isEmpty }
+        XCTAssertEqual(harness.delays, [180])
+        XCTAssertEqual(harness.store.accounts[0].state, .needsSignIn)
+        XCTAssertNotNil(harness.store.accounts[1].issue)
+    }
+
+    func testRetryAfterDisconnectDoesNotReopenWorkerOrReloadUnchangedWidget() async {
+        let harness = Harness(startsPolling: true)
+        defer { harness.finish() }
+        let gate = Deferred<Void>()
+        harness.nextPoll = gate
+        harness.worker.limitsHandler = { throw CodexConnectionError.timedOut }
+        await eventually { harness.delays == [30] }
+        await harness.store.disconnect("account-1")
+        let reloads = harness.widgetReloads
+        harness.now.addTimeInterval(30)
+        gate.succeed(())
+        await eventually { harness.delays.count == 2 }
+        XCTAssertEqual(harness.worker.accountCalls, 1)
+        XCTAssertEqual(harness.widgetReloads, reloads)
+        XCTAssertEqual(harness.saved.last?.accounts[0].state, .disconnected)
     }
 
     func testReconnectClearsPreviousIdentityBeforeAccountReadCanFail() async {

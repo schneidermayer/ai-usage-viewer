@@ -1,6 +1,21 @@
 import AppKit
 import SwiftUI
 
+extension CodexUsageViewerStore {
+    func canRefreshUsage(with media: MediaServiceStore) -> Bool {
+        !isDemo && !isRefreshing && (accounts.contains(where: \.isConnected)
+            || (!media.isRefreshing && media.connectedCount > 0))
+    }
+
+    /// Keep the toolbar and menu available for account checks during an automatic creative sync.
+    func refreshUsage(with media: MediaServiceStore) async {
+        guard canRefreshUsage(with: media) else { return }
+        async let coding: Void = refresh()
+        if !media.isRefreshing { await media.refreshAll() }
+        await coding
+    }
+}
+
 struct DashboardView: View {
     @ObservedObject var store: CodexUsageViewerStore
     @ObservedObject var mediaStore: MediaServiceStore
@@ -12,8 +27,7 @@ struct DashboardView: View {
     @State private var showsSettings = false
 
     private var connectedCount: Int { store.accounts.filter(\.isConnected).count }
-    private var anyRefreshing: Bool { store.isRefreshing || mediaStore.isRefreshing }
-    private var hasAnyConnected: Bool { connectedCount > 0 || mediaStore.connectedCount > 0 }
+    private var refreshingUsage: Bool { store.isRefreshing || (connectedCount == 0 && mediaStore.isRefreshing) }
 
     var body: some View {
         ZStack {
@@ -118,24 +132,20 @@ struct DashboardView: View {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
-                        Task {
-                            async let coding: Void = store.refresh()
-                            async let media: Void = mediaStore.refreshAll()
-                            _ = await (coding, media)
-                        }
+                        Task { await store.refreshUsage(with: mediaStore) }
                     } label: {
                         HStack(spacing: 6) {
-                            if anyRefreshing {
+                            if refreshingUsage {
                                 ProgressView().controlSize(.small).scaleEffect(0.75)
                             } else {
                                 Image(systemName: "arrow.clockwise")
                             }
-                            Text(anyRefreshing ? "Refreshing…" : "Refresh")
+                            Text(refreshingUsage ? "Refreshing…" : "Refresh")
                         }
                     }
                     .buttonStyle(.glass)
                     .accessibilityIdentifier("codexusageviewer.refresh")
-                    .disabled(anyRefreshing || store.isDemo || !hasAnyConnected)
+                    .disabled(!store.canRefreshUsage(with: mediaStore))
                     .keyboardShortcut("r", modifiers: .command)
 
                     Button {
@@ -195,6 +205,7 @@ struct DashboardView: View {
                     AccountCard(
                         account: account,
                         isDemo: store.isDemo,
+                        isRefreshing: store.isRefreshing && store.busyAccountIDs.contains(account.id),
                         canManage: store.canManageAccounts,
                         canRemove: store.canRemoveAccount,
                         isLocalAccount: { store.isLocalAccount(account) },
@@ -273,6 +284,7 @@ struct DashboardView: View {
 private struct AccountCard: View {
     var account: AccountSnapshot
     var isDemo: Bool
+    var isRefreshing: Bool
     var canManage: Bool
     var canRemove: Bool
     var isLocalAccount: () -> Bool
@@ -437,26 +449,27 @@ private struct AccountCard: View {
                 .padding(.top, 12)
             Spacer(minLength: 10)
             HStack(spacing: 4) {
-                if account.issue != nil || account.isStale(at: now) || hasElapsedWindow(now: now) {
+                if isRefreshing {
+                    Image(systemName: "arrow.clockwise")
+                        .foregroundStyle(accent)
+                } else if account.issue != nil || account.isStale(at: now) || hasElapsedWindow(now: now) {
                     Image(systemName: "clock.badge.exclamationmark")
                         .foregroundStyle(.orange)
                 } else {
                     Circle().fill(accent.opacity(0.8)).frame(width: 4, height: 4)
                 }
                 Text(isDemo ? "Sample data" : status(now: now))
-                    .lineLimit(1)
+                    .lineLimit(account.issue == nil ? 1 : 2)
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 9))
-            .foregroundStyle(.tertiary)
+            .font(.system(size: 10))
+            .foregroundStyle(.secondary)
             .help(account.issue ?? "Usage is the last value reported by this account. Reset times don’t confirm recovered usage until the next successful refresh.")
         }
     }
 
     private func usageSummary(_ window: QuotaWindow, title: String, key: String, now: Date) -> some View {
         let state = account.usage(for: window, at: now)
-        let progress = state.window.flatMap { QuotaResetProgress(window: $0, at: now) }
-        let resetDate = window.windowDurationMins == 10_080 ? state.window?.resetDate : nil
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -477,36 +490,65 @@ private struct AccountCard: View {
                                  ?? "\(title) usage unknown. \(state.status ?? "")")
             .accessibilityIdentifier("codexusageviewer.usage.\(key).\(account.id)")
 
-            VStack(spacing: 4) {
-                HStack {
-                    Text("Resets in")
-                        .foregroundStyle(.secondary)
+            if let current = state.window {
+                resetSummary(current, title: title, key: key, now: now)
+            } else if let percent = account.lastReportedRemainingPercent(for: window, at: now) {
+                let age = CodexUsageViewerFormatting.updated(account.updatedAt, now: now)
+                HStack(spacing: 4) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Last reported")
+                        Text(age).font(.system(size: 9))
+                    }
                     Spacer(minLength: 4)
-                    Text(progress?.countdown ?? (state.status ?? "Unavailable"))
-                        .fontWeight(.medium)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                    Text("\(percent)% remaining")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
                 }
                 .font(.system(size: 10))
-                CodexUsageViewerResetTrack(fractionRemaining: progress?.fractionRemaining, accent: accent,
-                                          segments: window.windowDurationMins == 10_080 ? 7 : 5,
-                                          height: 4, spacing: 3)
-                if let resetDate {
-                    Text(resetDate, format: .dateTime.weekday(.wide).day().month(.wide).hour().minute())
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(title) last reported \(percent) percent remaining. \(age).")
+            } else {
+                Text(window.hasElapsed(at: now) ? "Reset passed · refresh to check" : state.status ?? "Unavailable")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(title) time until reset")
-            .accessibilityValue([progress?.countdown ?? (state.status ?? "Unavailable"),
-                                 resetDate?.formatted(date: .complete, time: .shortened)].compactMap { $0 }.joined(separator: ", "))
-            .accessibilityIdentifier("codexusageviewer.reset.\(key).\(account.id)")
         }
         .padding(10)
         .background { QuotaFillBackground(remaining: state.window?.remainingPercent, accent: accent) }
+    }
+
+    private func resetSummary(_ window: QuotaWindow, title: String, key: String, now: Date) -> some View {
+        let progress = QuotaResetProgress(window: window, at: now)
+        let resetDate = window.windowDurationMins == 10_080 ? window.resetDate : nil
+        let countdown = progress?.countdown ?? "Unavailable"
+        return VStack(spacing: 4) {
+            HStack {
+                Text("Resets in")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text(countdown)
+                    .fontWeight(.medium)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .font(.system(size: 10))
+            CodexUsageViewerResetTrack(fractionRemaining: progress?.fractionRemaining, accent: accent,
+                                      segments: window.windowDurationMins == 10_080 ? 7 : 5,
+                                      height: 4, spacing: 3)
+            if let resetDate {
+                Text(resetDate, format: .dateTime.weekday(.wide).day().month(.wide).hour().minute())
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title) time until reset")
+        .accessibilityValue([countdown, resetDate?.formatted(date: .complete, time: .shortened)]
+            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityIdentifier("codexusageviewer.reset.\(key).\(account.id)")
     }
 
     private var disconnectedContent: some View {
@@ -563,7 +605,8 @@ private struct AccountCard: View {
     }
 
     private func status(now: Date) -> String {
-        if account.issue != nil { return "Update unavailable · refresh to check" }
+        if isRefreshing { return account.issue == nil ? "Refreshing…" : "Retrying…" }
+        if let issue = account.issue { return issue }
         if account.isStale(at: now) { return "Out of date · \(CodexUsageViewerFormatting.updated(account.updatedAt, now: now).lowercased())" }
         if hasElapsedWindow(now: now) { return "Reset passed · refresh to check" }
         return CodexUsageViewerFormatting.updated(account.updatedAt, now: now)

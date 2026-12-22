@@ -3,6 +3,43 @@ import XCTest
 @testable import CodexUsageViewerCore
 
 final class MediaServiceParserTests: XCTestCase {
+    func testMediaSyncLimitsPageLoadsAndCoalescesRepeatedActivations() throws {
+        var queue = MediaRefreshQueue()
+        let accounts = MediaServiceAccount.preview
+        let later = Date.now.addingTimeInterval(601)
+        queue.enqueue(accounts, onlyIfNeeded: true, at: later)
+        XCTAssertEqual(queue.next(), accounts[0])
+        XCTAssertEqual(queue.next(), accounts[1])
+        XCTAssertNil(queue.next())
+        queue.enqueue(accounts, onlyIfNeeded: false, at: later)
+        queue.finish(.runway, at: later)
+        XCTAssertEqual(queue.next(), accounts[2])
+        queue.finish(.suno, at: later)
+        queue.enqueue(accounts, onlyIfNeeded: true, at: later.addingTimeInterval(1))
+        XCTAssertEqual(queue.next(), accounts[3])
+        queue.finish(.mureka, at: later)
+        queue.finish(.higgsfield, at: later)
+        XCTAssertTrue(queue.providers.isEmpty)
+        XCTAssertNil(queue.next())
+    }
+
+    func testMediaSyncSkipsFreshAndDisconnectedAccountsAndAllowsManualRetry() {
+        var queue = MediaRefreshQueue()
+        let now = Date.now
+        let account = MediaServiceAccount(provider: .suno, state: .connected,
+                                          creditDetails: MediaCreditDetails(), updatedAt: now)
+        queue.enqueue(MediaServiceAccount.defaults + [account], onlyIfNeeded: true, at: now)
+        XCTAssertNil(queue.next())
+        let due = now.addingTimeInterval(MediaRefreshQueue.interval)
+        queue.enqueue([account], onlyIfNeeded: true, at: due)
+        XCTAssertEqual(queue.next(), account)
+        queue.finish(.suno, at: due)
+        queue.enqueue([account], onlyIfNeeded: true, at: due.addingTimeInterval(5))
+        XCTAssertNil(queue.next())
+        queue.enqueue([account], onlyIfNeeded: false, at: due.addingTimeInterval(5))
+        XCTAssertEqual(queue.next(), account)
+    }
+
     func testSunoBillingInfoAndClerkUser() throws {
         let json = """
         {

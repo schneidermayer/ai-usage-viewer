@@ -88,6 +88,61 @@ final class ClaudeConnectionTests: XCTestCase {
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
     }
 
+    private func worker(_ script: String) throws -> ManagedProcess {
+        try ProcessSupport.spawnManaged(
+            executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script],
+            directory: FileManager.default.temporaryDirectory, environment: [:],
+            unavailableError: ClaudeConnectionError.unavailable
+        )
+    }
+
+    func testWorkerDrainsFinalOutputWithoutWaitingForInheritedWriter() async throws {
+        // The extra writer stays open until our end of stdin closes during cleanup.
+        let process = try worker("""
+            exec 3<&0
+            /bin/cat <&3 &
+            /usr/bin/head -c 1048573 /dev/zero
+            printf end
+            exit 7
+            """)
+        defer { process.close() }
+        let result = try await process.waitForExit(timeout: 5, errors: ClaudeConnectionError.self)
+        XCTAssertEqual(result.status, 7)
+        XCTAssertEqual(result.data.count, 1_048_576)
+        XCTAssertEqual(result.data.suffix(3), Data("end".utf8))
+    }
+
+    func testWorkerRejectsOverLimitOutputWhileProcessIsStillRunning() async throws {
+        let process = try worker("/usr/bin/head -c 1048577 /dev/zero; exec /bin/cat")
+        defer { process.close() }
+        do {
+            _ = try await process.waitForExit(timeout: 5, errors: GeminiConnectionError.self)
+            XCTFail("Expected output limit to terminate the wait")
+        } catch { XCTAssertEqual(error as? GeminiConnectionError, .invalidResponse) }
+    }
+
+    func testWorkerWaitRespondsToCancellationAfterPartialOutput() async throws {
+        let process = try worker("printf ready; exec /bin/cat")
+        defer { process.close() }
+        let ready = expectation(description: "CLI wrote a partial response")
+        let waiter = Task { () -> Int32 in
+            var received = false
+            return try await process.wait(timeout: 5, errors: ClaudeConnectionError.self) { data, status in
+                if !received, data == Data("ready".utf8) {
+                    received = true
+                    ready.fulfill()
+                }
+                return status
+            }
+        }
+        await fulfillment(of: [ready], timeout: 5)
+        waiter.cancel()
+        do {
+            _ = try await waiter.value
+            XCTFail("Expected cancellation")
+        } catch { XCTAssertTrue(error is CancellationError) }
+    }
+
     func testLocalIdentityUsesOnlyStatusWithoutChangingDefaultStorage() async throws {
         let fixture = try fixture(mode: "local-normal")
         defer { fixture.remove() }
