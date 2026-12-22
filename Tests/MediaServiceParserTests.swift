@@ -23,7 +23,8 @@ final class MediaServiceParserTests: XCTestCase {
         XCTAssertEqual(obs.creditsRemaining, 9462)
         XCTAssertEqual(obs.creditsTotal, 10000)
         XCTAssertEqual(obs.plan, "Premier")
-        XCTAssertNotNil(obs.renewsAt)
+        XCTAssertNotNil(obs.details.resetsAt)
+        XCTAssertNil(obs.billing.renewsAt)
         XCTAssertFalse(obs.signedOut)
 
         let user = try XCTUnwrap(MediaServiceParser.parseClerkUser(email: "music@example.com", name: "Alex"))
@@ -52,7 +53,8 @@ final class MediaServiceParserTests: XCTestCase {
         XCTAssertEqual(obs.creditsTotal, 2250)
         XCTAssertEqual(obs.plan, "Unlimited")
         XCTAssertEqual(obs.accountLabel, "studio@example.com")
-        XCTAssertNotNil(obs.renewsAt)
+        XCTAssertNotNil(obs.billing.periodEnd)
+        XCTAssertNil(obs.billing.renewsAt)
 
         let direct = #"{"creditBalance": 2450, "tier": "tier_pro"}"#
         let directObs = try XCTUnwrap(MediaServiceParser.parse(
@@ -89,10 +91,10 @@ final class MediaServiceParserTests: XCTestCase {
         XCTAssertEqual(obs.creditsTotal, 3000)
         XCTAssertEqual(obs.plan, "Pro")
         XCTAssertEqual(obs.accountLabel, "creator@example.com")
-        XCTAssertNotNil(obs.renewsAt)
+        XCTAssertNotNil(obs.billing.renewsAt)
     }
 
-    func testMurekaCreditsAndEpochRenewal() throws {
+    func testMurekaCreditsAndEpochExpiry() throws {
         let json = """
         {
           "data": {
@@ -116,7 +118,7 @@ final class MediaServiceParserTests: XCTestCase {
         XCTAssertEqual(obs.creditsTotal, 1200)
         XCTAssertEqual(obs.plan, "Pro")
         XCTAssertEqual(obs.accountLabel, "beats@example.com")
-        XCTAssertEqual(obs.renewsAt, Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertEqual(obs.billing.endsAt, Date(timeIntervalSince1970: 1_800_000_000))
     }
 
     func testUnauthorizedSignOutAndHostFiltering() {
@@ -166,5 +168,219 @@ final class MediaServiceParserTests: XCTestCase {
         XCTAssertEqual(loaded[0].creditsRemaining, 500)
         XCTAssertEqual(loaded[0].plan, "Pro")
         XCTAssertEqual(loaded[1].state, .disconnected)
+    }
+
+    func testWalletUsesHundredthsAndIgnoresHiggsfieldPlanCatalogues() throws {
+        var visit = MediaServiceCapture(provider: .higgsfield)
+        let base = "https://fnf-api-gw.higgsfield.ai/fnf/"
+        let wallet = """
+        {"subscription_balance":123456,"total_credits":300000,"credits_balance":2500,
+         "bonus_credits":500,"on_demand_credits":1000,"next_credit_allocation_date":"2027-01-03T10:00:00Z"}
+        """
+        let plan = """
+        {"plan_name":"ultra","status":"active","billing_cycle":"annual","credits_per_seat":3000,
+         "current_period_start":"2026-03-03T10:00:00Z","current_period_end":"2027-03-03T10:00:00Z"}
+        """
+        XCTAssertTrue(visit.record(url: base + "workspaces/wallet", status: 200, data: Data(wallet.utf8)))
+        XCTAssertTrue(visit.record(url: base + "workspaces/subscription", status: 200, data: Data(plan.utf8)))
+        for suffix in ["workspaces/notice", "subscriptions/v2/plans", "workspaces/subscription-features"] {
+            XCTAssertFalse(visit.record(url: base + suffix, status: 200, data: Data(#"{"credits":3000,"plan_type":"basic"}"#.utf8)))
+        }
+        let obs = visit.observation
+        XCTAssertEqual(obs.creditsTotal, 3000)
+        XCTAssertEqual(obs.creditsRemaining, 1269.56)
+        XCTAssertEqual(obs.details.planRemaining, 1234.56)
+        XCTAssertEqual(obs.details.purchased, 35)
+        XCTAssertEqual(obs.details.bonus, 5)
+        XCTAssertEqual(obs.plan, "Ultra")
+        XCTAssertEqual(obs.billing.cycle, "Annual")
+        XCTAssertNotNil(obs.billing.periodStart)
+        XCTAssertNotEqual(obs.billing.periodEnd, obs.details.resetsAt)
+        XCTAssertNil(obs.billing.renewsAt)
+        var account = MediaServiceAccount(provider: .higgsfield)
+        account.apply(obs)
+        XCTAssertEqual(account.formattedRemaining, "1,269.56")
+        XCTAssertEqual(try XCTUnwrap(account.remainingFraction), 1234.56 / 3000, accuracy: 0.00001)
+    }
+
+    func testRunwayBillingWorkspaceWinsInAnyOrder() throws {
+        let responses = [
+            ("profile/features?asTeamId=1", #"{"features":{"permitted":{"numPlanCredits":125},"used":{}}}"#),
+            ("profile/features?asTeamId=2", """
+            {"planCreditsResetAt":"2027-02-14T20:00:00Z","features":{
+               "permitted":{"numPlanCredits":2250},"used":{"numPlanCredits":1000}}}
+            """),
+            ("profile_for_members?asTeamId=2", #"{"user":{"gpuCredits":50.5}}"#),
+            ("profile_for_members", #"{"user":{"gpuCredits":400}}"#),
+            ("billing/subscription?asTeamId=2", """
+            {"subscription":{"plan":"creators-monthly","status":"cancelled",
+                "nextChargeAt":"2027-02-14T20:00:00Z","cancelAt":"2027-02-14T20:00:00Z",
+                "usageRefreshAt":"2027-02-14T00:00:00Z"}}
+            """)
+        ]
+        for order in [responses, Array(responses.reversed())] {
+            var visit = MediaServiceCapture(provider: .runway)
+            for (path, body) in order {
+                visit.record(url: "https://api.runwayml.com/v1/" + path, status: 200, data: Data(body.utf8))
+            }
+            let obs = visit.observation
+            XCTAssertEqual(obs.creditsTotal, 2250)
+            XCTAssertEqual(obs.creditsRemaining, 1300)
+            XCTAssertEqual(obs.details.planRemaining, 1250)
+            XCTAssertEqual(obs.details.purchased, 50)
+            XCTAssertEqual(obs.plan, "Creators")
+            XCTAssertEqual(obs.billing.cycle, "Monthly")
+            XCTAssertEqual(obs.billing.status, .cancelled)
+            XCTAssertNotNil(obs.billing.endsAt)
+            XCTAssertEqual(obs.billing.endsAt, obs.details.resetsAt)
+            XCTAssertNil(obs.billing.renewsAt)
+        }
+    }
+
+    func testMissingOrInvalidRunwayUsageDoesNotInventBalance() throws {
+        let url = "https://api.runwayml.com/v1/profile/features"
+        for payload in [
+            #"{"features":{"permitted":{"numPlanCredits":300}}}"#,
+            #"{"features":{"permitted":{"numPlanCredits":300},"used":{"numPlanCredits":false}}}"#
+        ] {
+            let parsed = try XCTUnwrap(MediaServiceParser.parse(provider: .runway, urlString: url, statusCode: 200, data: Data(payload.utf8)))
+            XCTAssertNil(parsed.creditsRemaining)
+            XCTAssertEqual(parsed.creditsTotal, 300)
+        }
+        let reset = #"{"planCreditsResetAt":"2027-01-02T00:00:00Z"}"#
+        let parsed = MediaServiceParser.parse(provider: .runway, urlString: url, statusCode: 200, data: Data(reset.utf8))
+        XCTAssertNotNil(parsed?.details.resetsAt)
+    }
+
+    func testSunoAnnualRenewalIsIndependentOfMonthlyCreditsAndCancellation() throws {
+        let json = """
+        {"plan":{"name":"Premier Plan","visuals_credits":500},"total_credits_left":9000,"credits":200,
+         "period":"year","monthly_usage":1200,"monthly_limit":10000,"visuals_credits_left":250,
+         "spin_credits":{"credits_used":20,"credits_limit":500},"is_active":true,
+         "download_usage":{"current_period_downloads_used":15,"current_period_downloads_limit":60},
+         "period_end":"2027-01-23T00:00:00Z","renews_on":"2027-12-23T00:00:00Z","cancel_on":null}
+        """
+        func parse(_ body: String) throws -> MediaServiceObservation {
+            try XCTUnwrap(MediaServiceParser.parse(provider: .suno, urlString: "https://suno.com/a/api/billing/info/",
+                                                  statusCode: 200, data: Data(body.utf8)))
+        }
+        let active = try parse(json)
+        XCTAssertEqual(active.billing.cycle, "Annual")
+        XCTAssertNotNil(active.billing.renewsAt)
+        XCTAssertNotEqual(active.billing.renewsAt, active.details.resetsAt)
+        XCTAssertEqual(active.creditsRemaining, 9000)
+        XCTAssertEqual(active.details.planRemaining, 8800)
+        XCTAssertEqual(active.details.purchased, 200)
+        XCTAssertEqual(active.details.additionalLimits?.map(\.remaining), [250, 480, 45])
+        let cancelled = try parse(json.replacingOccurrences(of: "null", with: #""2027-12-23T00:00:00Z""#))
+        XCTAssertNil(cancelled.billing.renewsAt)
+        XCTAssertEqual(cancelled.billing.status, .cancelled)
+        XCTAssertEqual(cancelled.billing.endsAt, active.billing.renewsAt)
+    }
+
+    func testMurekaUsesActiveSubscriptionAndMonthlyGoldInsteadOfPastProducts() throws {
+        let responses = [
+            ("pgc/profile", #"{"data":{"user":{"vip_name":"Premier","vip_period_name":"month","cancel_at_period_end":true,"vip_end":1900000000}}}"#),
+            ("user/account", #"{"data":{"gold":6000,"monthly_reset_gold":5100,"monthly_reset_total":8000,"purchased_gold":900}}"#),
+            ("payment/subscription/status", """
+            {"data":{"items":[{"product":{"in_effect":0,"sub_renew_time":1750000000}},
+               {"period_start":1897408000,"sub_end":"1900000000000","product":{"in_effect":1,
+               "sub_state":4,"period_name":"month","sub_renew_time":1900000000}}]}}
+            """)
+        ]
+        for order in [responses, Array(responses.reversed())] {
+            var visit = MediaServiceCapture(provider: .mureka)
+            for (path, body) in order {
+                visit.record(url: "https://www.mureka.ai/api/" + path, status: 200, data: Data(body.utf8))
+            }
+            let obs = visit.observation
+            XCTAssertEqual(obs.plan, "Premier")
+            XCTAssertEqual(obs.creditsRemaining, 6000)
+            XCTAssertEqual(obs.creditsUnit, "Gold")
+            XCTAssertEqual(obs.creditsTotal, 8000)
+            XCTAssertEqual(obs.details.planRemaining, 5100)
+            XCTAssertEqual(obs.billing.status, .cancelled)
+            XCTAssertEqual(obs.billing.periodStart, Date(timeIntervalSince1970: 1_897_408_000))
+            XCTAssertEqual(obs.billing.endsAt, Date(timeIntervalSince1970: 1_900_000_000))
+            XCTAssertNil(obs.billing.renewsAt)
+            XCTAssertNil(obs.details.resetsAt)
+        }
+    }
+
+    func testNewConnectionsShareAProfileAndLegacyConnectionsSurvive() throws {
+        let shared = MediaServiceProvider.sharedDataStoreID
+        for provider in MediaServiceProvider.allCases {
+            let legacy = Data(#"{"state":"connected","provider":"\#(provider.rawValue)","creditsRemaining":75,"renewsAt":1800000000}"#.utf8)
+            var account = try JSONDecoder().decode(MediaServiceAccount.self, from: legacy)
+            XCTAssertEqual(account.sessionID, provider.dataStoreID)
+            XCTAssertTrue(account.isStale())
+            XCTAssertNil(account.billing?.renewsAt)
+            account.apply(MediaServiceObservation(creditsRemaining: 10))
+            XCTAssertEqual(account.sessionID, provider.dataStoreID)
+            account.apply(MediaServiceObservation(signedOut: true))
+            XCTAssertEqual(account.sessionID, shared)
+            account.apply(MediaServiceObservation(plan: "Pro", creditsRemaining: 12))
+            let restored = try JSONDecoder().decode(MediaServiceAccount.self, from: JSONEncoder().encode(account))
+            XCTAssertEqual(restored.sessionID, shared)
+            XCTAssertEqual(MediaServiceAccount(provider: provider).sessionID, shared)
+            XCTAssertFalse(provider.matchesHost("accounts.google.com"))
+            XCTAssertFalse(provider.matchesHost(provider.domain + ".example.org"))
+        }
+    }
+
+    func testPartialRefreshDoesNotReviveAnExpiredOrPreviousBalance() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var account = MediaServiceAccount(provider: .runway)
+        var initial = MediaServiceObservation(plan: "Pro", creditsRemaining: 15, creditsTotal: 50)
+        initial.details.resetsAt = now.addingTimeInterval(60)
+        account.apply(initial, now: now)
+        XCTAssertFalse(account.isStale(at: now))
+        XCTAssertTrue(account.isStale(at: now.addingTimeInterval(60)))
+        account.apply(MediaServiceObservation(plan: "Pro"), now: now.addingTimeInterval(90))
+        XCTAssertNil(account.creditsRemaining)
+        XCTAssertNil(account.creditsTotal)
+        XCTAssertNil(account.remainingFraction)
+        XCTAssertNil(account.creditDetails?.resetsAt)
+        XCTAssertNotNil(account.issue)
+    }
+
+    func testCaptureNeverBorrowsAnotherWorkspaceOrAccountsCredits() {
+        var visit = MediaServiceCapture(provider: .runway)
+        let base = "https://api.runwayml.com/v1/"
+        visit.record(url: base + "profile/features", status: 200,
+                     data: Data(#"{"features":{"permitted":{"numPlanCredits":125},"used":{}}}"#.utf8))
+        XCTAssertEqual(visit.observation.creditsRemaining, 125)
+        visit.record(url: base + "billing/subscription?asTeamId=3", status: 200,
+                     data: Data(#"{"subscription":{"plan":"pro-monthly","status":"active"}}"#.utf8))
+        XCTAssertNil(visit.observation.creditsRemaining)
+        visit.recordAccountResponse(MediaServiceObservation(accountLabel: "first@example.com"))
+        visit.recordAccountResponse(MediaServiceObservation(accountLabel: "second@example.com"))
+        XCTAssertNil(visit.observation.plan)
+        XCTAssertEqual(visit.observation.accountLabel, "second@example.com")
+    }
+
+    func testMissingAndExpiredWalletDataIsUnknown() {
+        let wallet = "https://fnf-api-gw.higgsfield.ai/fnf/workspaces/wallet"
+        XCTAssertNil(MediaServiceParser.parse(provider: .higgsfield, urlString: wallet, statusCode: 200, data: Data("{}".utf8)))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var account = MediaServiceAccount(provider: .suno)
+        var obs = MediaServiceObservation(creditsRemaining: 150)
+        obs.details.resetsAt = now.addingTimeInterval(-15)
+        account.apply(obs, now: now)
+        XCTAssertTrue(account.isStale(at: now))
+    }
+
+    func testOnlyCurrentMurekaProductCanProvideThePlan() {
+        let url = "https://www.mureka.ai/api/payment/products"
+        let products = """
+        {"data":{"list":[{"level_name":"basic","in_effect":0},
+                         {"level_name":"pro","period_name":"year","in_effect":1,"sub_renew_time":1900000000}]}}
+        """
+        let obs = MediaServiceParser.parse(provider: .mureka, urlString: url, statusCode: 200, data: Data(products.utf8))
+        XCTAssertEqual(obs?.plan, "Premier")
+        XCTAssertEqual(obs?.billing.cycle, "Annual")
+        XCTAssertEqual(obs?.billing.renewsAt, Date(timeIntervalSince1970: 1_900_000_000))
+        let inactive = products.replacingOccurrences(of: #""in_effect":1"#, with: #""in_effect":0"#)
+        XCTAssertNil(MediaServiceParser.parse(provider: .mureka, urlString: url, statusCode: 200, data: Data(inactive.utf8)))
     }
 }

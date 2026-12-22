@@ -2,106 +2,117 @@ import AppKit
 import SwiftUI
 import WebKit
 
+struct MediaSignInRequest: Identifiable {
+    let id = UUID()
+    let providers: [MediaServiceProvider]
+}
+
 struct MediaServiceSignInSheet: View {
-    let provider: MediaServiceProvider
+    let request: MediaSignInRequest
     @ObservedObject var store: MediaServiceStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var step = 0
+
+    var body: some View {
+        let provider = request.providers[step]
+        let account = store.accounts.first { $0.provider == provider } ?? MediaServiceAccount(provider: provider)
+        MediaServiceSignInPage(account: account, step: step, count: request.providers.count) { observation in
+            if let observation { store.completeSignIn(for: provider, observation: observation) }
+            if step + 1 < request.providers.count { step += 1 } else { dismiss() }
+        }
+        // Each page gets a fresh capture, while WebKit keeps the same sign-in profile.
+        .id(provider)
+        .frame(width: 940, height: 660)
+    }
+}
+
+private struct MediaServiceSignInPage: View {
+    let account: MediaServiceAccount
+    let step: Int
+    let count: Int
+    let advance: (MediaServiceObservation?) -> Void
     @StateObject private var controller: MediaServiceWebController
     @Environment(\.dismiss) private var dismiss
 
-    init(provider: MediaServiceProvider, store: MediaServiceStore) {
-        self.provider = provider
-        self.store = store
-        _controller = StateObject(wrappedValue: MediaServiceWebController(provider: provider))
+    init(account: MediaServiceAccount, step: Int, count: Int, advance: @escaping (MediaServiceObservation?) -> Void) {
+        self.account = account
+        self.step = step
+        self.count = count
+        self.advance = advance
+        _controller = StateObject(wrappedValue: MediaServiceWebController(account: account))
     }
 
     var body: some View {
+        let observation = controller.observation
         VStack(spacing: 0) {
-            topBar
+            HStack(spacing: 12) {
+                Image(systemName: account.provider.symbolName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(account.isConnected ? account.provider.displayName : "Sign in to \(account.provider.displayName)")
+                            .font(.headline)
+                        if count > 1 { Text("\(step + 1) of \(count)").foregroundStyle(.secondary) }
+                    }
+                    HStack(spacing: 5) {
+                        if observation.hasUsageData {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(CodexUsageViewerPalette.mint)
+                            Text(summary(observation)).lineLimit(1)
+                        } else {
+                            if controller.isLoading { ProgressView().controlSize(.mini) }
+                            Text("After signing in, open Billing if credits don’t appear.")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Button("Reload", systemImage: "arrow.clockwise") { controller.reload() }
+                    .labelStyle(.iconOnly)
+                    .help("Reload page")
+                Button("Billing") { controller.openBilling() }
+                    .help("Load the account and billing page in this session")
+                Button("Open in browser", systemImage: "safari") {
+                    NSWorkspace.shared.open(account.provider.dashboardURL)
+                }
+                .labelStyle(.iconOnly)
+                .help("Open billing in your default browser. Its sign-in stays separate.")
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                if step + 1 < count {
+                    Button("Skip") { advance(nil) }
+                }
+                Button(step + 1 < count ? "Save & Next" : "Done") { advance(observation) }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!observation.hasUsageData)
+            }
+            .buttonStyle(.glass)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            if !account.isConnected {
+                Label("Creative services share this app’s browser session. Each service may still ask you to approve access.",
+                      systemImage: "person.crop.circle.badge.checkmark")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 10)
+            }
             Divider()
             WebViewRepresentable(webView: controller.webView)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 940, height: 660)
         .onDisappear { controller.tearDown() }
     }
 
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            Image(systemName: provider.symbolName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 28, height: 28)
-                .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Sign in to \(provider.displayName)")
-                    .font(.system(size: 13, weight: .semibold))
-                statusLabel
-            }
-
-            Spacer(minLength: 8)
-
-            Button { controller.reload() } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.glass)
-            .help("Reload page")
-
-            Button {
-                NSWorkspace.shared.open(controller.currentURL ?? provider.signInURL)
-            } label: {
-                Image(systemName: "safari")
-            }
-            .buttonStyle(.glass)
-            .help("Open in default browser")
-
-            Button("Cancel") { dismiss() }
-                .buttonStyle(.glass)
-                .keyboardShortcut(.cancelAction)
-
-            Button("Done") {
-                store.completeSignIn(for: provider, observation: controller.observation)
-                dismiss()
-            }
-            .buttonStyle(.glassProminent)
-            .keyboardShortcut(.defaultAction)
+    private func summary(_ observation: MediaServiceObservation) -> String {
+        let balance = observation.creditsRemaining.map {
+            "\(MediaServiceAccount.formatNumber($0)) \(observation.creditsUnit ?? "credits")"
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-
-    @ViewBuilder
-    private var statusLabel: some View {
-        let obs = controller.observation
-        if obs.hasUsageData {
-            HStack(spacing: 5) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(CodexUsageViewerPalette.mint)
-                Text(detectedSummary(obs))
-                    .foregroundStyle(.secondary)
-            }
-            .font(.system(size: 11, weight: .medium))
-        } else {
-            HStack(spacing: 5) {
-                if controller.isLoading {
-                    ProgressView().controlSize(.mini)
-                }
-                Text("Sign in below — credits are detected automatically.")
-                    .foregroundStyle(.secondary)
-            }
-            .font(.system(size: 11))
-        }
-    }
-
-    private func detectedSummary(_ obs: MediaServiceObservation) -> String {
-        var parts: [String] = []
-        if let plan = obs.plan { parts.append(plan) }
-        if let remaining = obs.creditsRemaining {
-            let formatted = Int(remaining.rounded(.down)).formatted()
-            parts.append("\(formatted) credits")
-        }
-        if let label = obs.accountLabel { parts.append(label) }
-        return "Detected: " + parts.joined(separator: " · ")
+        return [observation.plan, balance, observation.accountLabel].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

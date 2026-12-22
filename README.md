@@ -39,6 +39,16 @@ All three widgets place the provider icon, subscription, and local-account indic
 
 Missing data, expired limits, and data older than ten minutes are unknown. Widgets use compact resource values, — for unknown, and ∞ for unlimited credits; full identities and exact values remain available to accessibility and in tooltips. A reset timestamp never proves quota recovery.
 
+## Creative Services
+
+Higgsfield, Runway, Suno and Mureka appear in the app only. Choose **Connect all…** when two or more services still need sign-in, or **Connect** on a single card. Sign in, then choose **Save & Next** or **Done**. You can skip a service. If the site hasn't loaded usage yet, choose **Billing** in the sign-in window.
+
+New connections and reconnects share one persistent browser profile inside the app. A site may still ask you to select your Google account or approve access. Existing connections keep using their original profiles until they need sign-in again. **Disconnect** clears that service. The person menu’s **Forget shared sign-in…** clears shared sign-in sites, including Google, while keeping service domains. Opening a page in your regular browser uses that browser's separate session.
+
+Choose **Sync** to reload billing pages. The app also checks for updates every five minutes while the dashboard is active. The large balance includes available extras where reported. The bar tracks the plan allowance. **Details** shows the available breakdown, billing period, renewal or cancellation, credit reset times and extra limits. A monthly credit reset can occur during an annual subscription. Missing dates stay unknown. These website responses can change, and some services only provide a reset frequency.
+
+WebKit manages the sign-in data. The app observes selected usage and account fields on service pages and keeps the snapshot in a private file outside the widget App Group. It never imports cookies from your browser or credentials from MCP clients.
+
 ## Build and test
 
 Requires Xcode. Configure signing, team, and App Group for the app, helper, and widget in `CodexUsageViewer.xcodeproj`.

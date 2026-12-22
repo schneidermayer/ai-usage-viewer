@@ -2,15 +2,15 @@ import Combine
 import Foundation
 import WebKit
 
-/// App-only store for consumer web creative services (Higgsfield, Runway, Suno, Mureka).
-/// Never shared with widgets or the background LaunchAgent helper.
+/// App-only store for consumer creative services. Never shared with widgets or the LaunchAgent.
 @MainActor
 final class MediaServiceStore: ObservableObject {
     @Published private(set) var accounts: [MediaServiceAccount]
     @Published private(set) var refreshingProviders: Set<MediaServiceProvider> = []
-    @Published var activeSignIn: MediaServiceProvider?
+    @Published var activeSignIn: MediaSignInRequest?
 
     private let fileURL: URL
+    private var savedSignIns = Set<MediaServiceProvider>()
 
     var isRefreshing: Bool { !refreshingProviders.isEmpty }
     var connectedCount: Int { accounts.filter(\.isConnected).count }
@@ -24,61 +24,69 @@ final class MediaServiceStore: ObservableObject {
         isDemo ? MediaServiceAccount.preview : accounts
     }
 
-    func refreshAll() async {
-        let targets = accounts.filter { $0.state != .disconnected }.map(\.provider)
-        guard !targets.isEmpty else { return }
-        for provider in targets {
-            await refresh(provider)
+    func refreshAll(onlyIfNeeded: Bool = false) async {
+        let targets = accounts.filter { account in
+            guard account.isConnected else { return false }
+            return !onlyIfNeeded || account.isStale()
+                || (account.updatedAt?.timeIntervalSinceNow ?? 0) <= -300
+        }
+        for account in targets {
+            guard !Task.isCancelled else { return }
+            await refresh(account.provider)
         }
     }
 
     func refresh(_ provider: MediaServiceProvider) async {
-        guard !refreshingProviders.contains(provider),
-              let index = accounts.firstIndex(where: { $0.provider == provider }) else { return }
+        guard activeSignIn?.providers.contains(provider) != true, !refreshingProviders.contains(provider),
+              let index = accounts.firstIndex(where: { $0.provider == provider && $0.isConnected }) else { return }
         refreshingProviders.insert(provider)
         defer { refreshingProviders.remove(provider) }
 
-        let refresher = MediaServiceBackgroundRefresher(provider: provider)
-        let obs = await refresher.fetch()
-        apply(obs, at: index, fromInteractiveSignIn: false)
+        let account = accounts[index]
+        let refresher = MediaServiceBackgroundRefresher(account: account)
+        let observation = await refresher.fetch()
+        guard accounts[index] == account, activeSignIn?.providers.contains(provider) != true else { return }
+        accounts[index].apply(observation)
+        persist()
     }
 
     func completeSignIn(for provider: MediaServiceProvider, observation: MediaServiceObservation) {
-        guard let index = accounts.firstIndex(where: { $0.provider == provider }) else { return }
-        apply(observation, at: index, fromInteractiveSignIn: true)
+        guard observation.hasUsageData,
+              let index = accounts.firstIndex(where: { $0.provider == provider }) else { return }
+        accounts[index].apply(observation, interactive: true)
+        savedSignIns.insert(provider)
+        persist()
+    }
+
+    func refreshAfterSignIn() async {
+        // The sign-in page can report a plan before it loads the wallet.
+        let saved = savedSignIns
+        savedSignIns.removeAll()
+        for provider in saved { await refresh(provider) }
     }
 
     func disconnect(_ provider: MediaServiceProvider) async {
         guard let index = accounts.firstIndex(where: { $0.provider == provider }) else { return }
-        try? await WKWebsiteDataStore.remove(forIdentifier: provider.dataStoreID)
         accounts[index] = MediaServiceAccount(provider: provider)
         persist()
+        await clearSharedRecords { provider.matchesHost($0) }
+        if provider.dataStoreID != MediaServiceProvider.sharedDataStoreID {
+            try? await WKWebsiteDataStore.remove(forIdentifier: provider.dataStoreID)
+        }
     }
 
-    private func apply(_ obs: MediaServiceObservation, at index: Int, fromInteractiveSignIn: Bool) {
-        if obs.hasUsageData {
-            accounts[index].state = .connected
-            if let label = obs.accountLabel { accounts[index].accountLabel = label }
-            if let plan = obs.plan { accounts[index].plan = plan }
-            if let remaining = obs.creditsRemaining { accounts[index].creditsRemaining = remaining }
-            if let total = obs.creditsTotal { accounts[index].creditsTotal = total }
-            if let unit = obs.creditsUnit { accounts[index].creditsUnit = unit }
-            if let renewsAt = obs.renewsAt { accounts[index].renewsAt = renewsAt }
-            accounts[index].updatedAt = .now
-            accounts[index].issue = nil
-        } else if obs.signedOut {
-            accounts[index].state = .needsSignIn
-            accounts[index].issue = "Sign in again to refresh credits."
-        } else if fromInteractiveSignIn {
-            // User finished sign-in in the sheet, even if the page didn't emit a credits payload yet.
-            accounts[index].state = .connected
-            if let label = obs.accountLabel { accounts[index].accountLabel = label }
-            accounts[index].updatedAt = .now
-            accounts[index].issue = "Signed in — refresh or open to sync credits."
-        } else {
-            accounts[index].issue = "Could not detect credits. Open to sign in or refresh."
+    func forgetSharedSignIn() async {
+        await clearSharedRecords { domain in
+            !MediaServiceProvider.allCases.contains(where: { $0.matchesHost(domain) })
         }
-        persist()
+    }
+
+    private func clearSharedRecords(matching shouldRemove: (String) -> Bool) async {
+        let store = MediaServiceWebConfig.sharedProfile
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types)
+        let selected = records.filter { shouldRemove($0.displayName) }
+        if !selected.isEmpty { await store.removeData(ofTypes: types, for: selected) }
     }
 
     private func persist() {

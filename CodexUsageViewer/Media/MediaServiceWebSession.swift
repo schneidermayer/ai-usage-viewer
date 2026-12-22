@@ -3,103 +3,128 @@ import Combine
 import Foundation
 import WebKit
 
-/// Shared WebKit configuration and response-capture script for consumer web services.
-/// Never reads or persists cookies, Authorization headers, or tokens — only observes JSON response bodies.
 @MainActor
 enum MediaServiceWebConfig {
-    static let safariUserAgent =
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15"
     static let handlerName = "usageCapture"
+    // Keep the profile alive between pages, including session-only cookies.
+    static let sharedProfile = WKWebsiteDataStore(forIdentifier: MediaServiceProvider.sharedDataStoreID)
 
     static func makeConfiguration(
-        for provider: MediaServiceProvider,
+        for account: MediaServiceAccount,
         handler: WKScriptMessageHandler
     ) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: provider.dataStoreID)
+        config.websiteDataStore = account.sessionID == MediaServiceProvider.sharedDataStoreID
+            ? sharedProfile : WKWebsiteDataStore(forIdentifier: account.sessionID)
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         let contentController = WKUserContentController()
         contentController.add(handler, name: handlerName)
         contentController.addUserScript(WKUserScript(
-            source: captureScript(isSuno: provider == .suno),
+            source: captureScript(for: account.provider),
             injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
+            forMainFrameOnly: true
         ))
         config.userContentController = contentController
         return config
     }
 
-    private static func captureScript(isSuno: Bool) -> String {
-        """
-        (function() {
-          if (window.__aiuvInstalled) return;
+    /// The website requests its own billing data. Only forward selected fields
+    /// on the provider's pages. Never send headers, cookies or OAuth URLs to Swift.
+    private static func captureScript(for provider: MediaServiceProvider) -> String {
+        #"""
+        (() => {
+          const allowed = u => u.protocol === 'https:' && \#(provider.apiHostSuffixes).some(
+            h => u.hostname === h || u.hostname.endsWith('.' + h));
+          if (!allowed(location) || window.__aiuvInstalled) return;
           window.__aiuvInstalled = true;
-          const post = (msg) => {
-            try { window.webkit.messageHandlers.\(handlerName).postMessage(msg); } catch (_) {}
+          const post = msg => {
+            try { window.webkit.messageHandlers.\#(handlerName).postMessage(msg); } catch (_) {}
           };
-          const maxBytes = 524288;
-          const forwardJSON = (url, status, text) => {
-            if (!text || text.length > maxBytes) return;
-            const trimmed = text.trim();
-            if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return;
-            post({ kind: 'api', url: String(url || ''), status: Number(status || 0), body: trimmed });
+          const fields = `
+            data result user profile email full_name username nickname display_name handle
+            status subscription plan plan_name plan_type plan_key name tier subscription_type
+            period period_start period_end billing_cycle billing_period current_period_start current_period_end
+            cancel_on cancel_at cancel_at_period_end is_active is_paused is_past_due is_cancellation_requested
+            is_cancel_inited expires_at renews_on renews_at next_billing_date subscription_anchor plan_ends_at
+            plan_currency plan_currency_price total_credits_left remaining_credits credits_left credits credits_reset_at
+            monthly_usage monthly_limit monthly_credits total_credits next_reset_time
+            visuals_credits_left visuals_credits spin_credits credits_used credits_limit resets_at
+            download_usage current_period_downloads_used current_period_downloads_limit
+            features permitted used numPlanCredits planCreditsResetAt gpuCredits currentPlan planName
+            pricePerSeatDollars purchasedSeats nextChargeAt expiresAt cancelAt usageRefreshAt billingCycle interval createdAt currentPeriodStart
+            currentPeriodEnd planExpiration renewsAt creditBalance creditsBalance remainingCredits availableCredits
+            monthlyCredits planCredits totalCredits creditLimit
+            available_credits credit_balance balance subscription_credits total_plan_credits plan_credits credit_limit
+            subscription_balance credits_balance on_demand_credits bonus_credits bonus_credits_expire_at next_credit_allocation_date
+            vip_name vip_level_name vip_end vip_period_name is_vip items list product level_name in_effect sub_start sub_end sub_state sub_renew_time
+            period_name gold all_gold used_gold monthly_reset_gold monthly_reset_total purchased_gold daily_reset_gold daily_reset_total
+            monthly_reset_time gold_reset_at credit_info remain_credits credits_remaining left_credits credit points
+            remain_points total_points vip_type member_level expire_time
+          `.trim().split(/\s+/);
+          const endpoint = raw => {
+            if (!raw) return;
+            const url = new URL(raw, location.href);
+            if (!allowed(url) || !\#(provider.usagePaths).some(p => url.pathname.replace(/\/+$/, '').endsWith(p))) return;
+            const team = url.searchParams.get('asTeamId');
+            return url.origin + url.pathname + (team && /^\d+$/.test(team) ? '?asTeamId=' + team : '');
+          };
+          const forward = (url, status, json) => {
+            if (status === 401 || status === 403) return post({url, status, body: ''});
+            if (status < 200 || status >= 300 || !json) return;
+            const body = JSON.stringify(json, fields);
+            if (body && body.length <= 524288) post({url, status, body});
           };
           const origFetch = window.fetch;
-          if (typeof origFetch === 'function') {
-            window.fetch = function(input, init) {
-              const reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
-              return origFetch.apply(this, arguments).then((res) => {
-                try {
-                  const ct = (res.headers && res.headers.get('content-type')) || '';
-                  if (ct.includes('json') || res.status === 401 || res.status === 403) {
-                    res.clone().text().then((t) => forwardJSON(res.url || reqUrl, res.status, t)).catch(() => {});
-                  }
-                } catch (_) {}
-                return res;
-              });
-            };
-          }
-          const origOpen = XMLHttpRequest.prototype.open;
-          const origSend = XMLHttpRequest.prototype.send;
-          XMLHttpRequest.prototype.open = function(method, url) {
-            this.__aiuvUrl = url;
-            return origOpen.apply(this, arguments);
+          window.fetch = function() {
+            return origFetch.apply(this, arguments).then(res => {
+              try {
+                const url = endpoint(res.url);
+                if (url) {
+                  if (!res.ok) forward(url, res.status, null);
+                  else res.clone().json().then(json => forward(url, res.status, json)).catch(() => {});
+                }
+              } catch (_) {}
+              return res;
+            });
           };
+          const origSend = XMLHttpRequest.prototype.send;
           XMLHttpRequest.prototype.send = function() {
             this.addEventListener('load', function() {
               try {
-                if (this.responseType === '' || this.responseType === 'text') {
-                  forwardJSON(this.responseURL || this.__aiuvUrl, this.status, this.responseText);
-                }
+                const url = endpoint(this.responseURL);
+                if (!url) return;
+                if (this.status >= 400) forward(url, this.status, null);
+                else forward(url, this.status, this.responseType === 'json' ? this.response : JSON.parse(this.responseText));
               } catch (_) {}
-            });
+            }, {once: true});
             return origSend.apply(this, arguments);
           };
-          let sunoFetched = false;
-          const probe = () => {
-            try {
-              const clerk = window.Clerk;
-              if (clerk && clerk.user) {
-                const email = (clerk.user.primaryEmailAddress && clerk.user.primaryEmailAddress.emailAddress) || '';
-                const name = clerk.user.fullName || '';
-                if (email || name) post({ kind: 'clerkUser', email: email, name: name });
-              }
-              if (\(isSuno ? "true" : "false") && !sunoFetched && clerk && clerk.session && typeof clerk.session.getToken === 'function') {
-                sunoFetched = true;
-                clerk.session.getToken().then((token) => {
-                  if (!token) { sunoFetched = false; return; }
-                  window.fetch('https://studio-api.prod.suno.com/api/billing/info/', {
-                    headers: { Authorization: 'Bearer ' + token }
-                  }).catch(() => {});
-                }).catch(() => { sunoFetched = false; });
-              }
-            } catch (_) {}
+          let lastEmail;
+          const identify = () => {
+            const email = window.Clerk?.user?.primaryEmailAddress?.emailAddress;
+            if (email && email !== lastEmail) { lastEmail = email; post({email}); }
           };
-          document.addEventListener('DOMContentLoaded', probe);
-          window.addEventListener('load', probe);
-          setInterval(probe, 1500);
+          window.addEventListener('load', identify);
+          setInterval(identify, 1500);
         })();
-        """
+        """#
+    }
+}
+
+private extension MediaServiceCapture {
+    @MainActor @discardableResult
+    mutating func receive(_ message: WKScriptMessage) -> Bool {
+        guard message.frameInfo.isMainFrame,
+              message.frameInfo.securityOrigin.protocol == "https",
+              provider.matchesHost(message.frameInfo.securityOrigin.host),
+              let payload = message.body as? [String: Any] else { return false }
+        if let identity = MediaServiceParser.parseClerkUser(email: payload["email"] as? String, name: nil) {
+            recordAccountResponse(identity)
+            return true
+        }
+        guard let url = payload["url"] as? String, let body = payload["body"] as? String,
+              let status = payload["status"] as? Int else { return false }
+        return record(url: url, status: status, data: Data(body.utf8))
     }
 }
 
@@ -108,24 +133,25 @@ enum MediaServiceWebConfig {
 final class MediaServiceWebController: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     let provider: MediaServiceProvider
     let webView: WKWebView
-    @Published private(set) var observation = MediaServiceObservation()
+    @Published private var capture: MediaServiceCapture
+    var observation: MediaServiceObservation { capture.observation }
     @Published private(set) var isLoading = true
-    @Published private(set) var currentURL: URL?
 
     private var popupWindows: [NSWindow] = []
 
-    init(provider: MediaServiceProvider) {
+    init(account: MediaServiceAccount) {
+        let provider = account.provider
         self.provider = provider
+        capture = MediaServiceCapture(provider: provider)
         let proxy = WeakScriptHandler()
-        let config = MediaServiceWebConfig.makeConfiguration(for: provider, handler: proxy)
+        let config = MediaServiceWebConfig.makeConfiguration(for: account, handler: proxy)
         let view = WKWebView(frame: .zero, configuration: config)
-        view.customUserAgent = MediaServiceWebConfig.safariUserAgent
         self.webView = view
         super.init()
         proxy.target = self
         view.navigationDelegate = self
         view.uiDelegate = self
-        view.load(URLRequest(url: provider.signInURL))
+        view.load(URLRequest(url: account.isConnected ? provider.dashboardURL : provider.signInURL))
     }
 
     func reload() {
@@ -142,38 +168,21 @@ final class MediaServiceWebController: NSObject, ObservableObject, WKScriptMessa
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let payload = message.body as? [String: Any],
-              let kind = payload["kind"] as? String else { return }
-        if kind == "clerkUser" {
-            if let parsed = MediaServiceParser.parseClerkUser(
-                email: payload["email"] as? String,
-                name: payload["name"] as? String
-            ) {
-                observation.merge(parsed)
-            }
-            return
-        }
-        if kind == "api",
-           let url = payload["url"] as? String,
-           let body = payload["body"] as? String,
-           let status = payload["status"] as? Int,
-           let data = body.data(using: .utf8),
-           let parsed = MediaServiceParser.parse(provider: provider, urlString: url, statusCode: status, data: data) {
-            if !parsed.signedOut {
-                observation.signedOut = false
-                observation.merge(parsed)
-            }
-        }
+        guard message.webView === webView else { return }
+        capture.receive(message)
+    }
+
+    func openBilling() {
+        webView.load(URLRequest(url: provider.dashboardURL))
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        capture = MediaServiceCapture(provider: provider)
         isLoading = true
-        currentURL = webView.url
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoading = false
-        currentURL = webView.url
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -184,7 +193,7 @@ final class MediaServiceWebController: NSObject, ObservableObject, WKScriptMessa
         isLoading = false
     }
 
-    /// Supports OAuth popups (e.g. Sign in with Google) sharing the same isolated cookie store.
+    /// Supports OAuth popups (e.g. Sign in with Google) sharing the same app-owned profile.
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
@@ -193,7 +202,6 @@ final class MediaServiceWebController: NSObject, ObservableObject, WKScriptMessa
     ) -> WKWebView? {
         guard navigationAction.targetFrame == nil else { return nil }
         let popup = WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 640), configuration: configuration)
-        popup.customUserAgent = MediaServiceWebConfig.safariUserAgent
         popup.uiDelegate = self
         let window = NSWindow(
             contentRect: popup.frame,
@@ -221,29 +229,29 @@ final class MediaServiceWebController: NSObject, ObservableObject, WKScriptMessa
 /// Loads a service's dashboard offscreen using its persistent data store to capture fresh credits.
 @MainActor
 final class MediaServiceBackgroundRefresher: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    private let provider: MediaServiceProvider
+    private let account: MediaServiceAccount
     private var webView: WKWebView?
-    private var observation = MediaServiceObservation()
+    private var capture: MediaServiceCapture
     private var continuation: CheckedContinuation<MediaServiceObservation, Never>?
     private var settleTask: Task<Void, Never>?
     private var timeoutTask: Task<Void, Never>?
     private var finished = false
 
-    init(provider: MediaServiceProvider) {
-        self.provider = provider
+    init(account: MediaServiceAccount) {
+        self.account = account
+        capture = MediaServiceCapture(provider: account.provider)
     }
 
-    func fetch(timeout: TimeInterval = 15) async -> MediaServiceObservation {
+    func fetch(timeout: TimeInterval = 25) async -> MediaServiceObservation {
         await withCheckedContinuation { cont in
             self.continuation = cont
             let proxy = WeakScriptHandler()
             proxy.target = self
-            let config = MediaServiceWebConfig.makeConfiguration(for: provider, handler: proxy)
-            let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 768), configuration: config)
-            view.customUserAgent = MediaServiceWebConfig.safariUserAgent
+            let config = MediaServiceWebConfig.makeConfiguration(for: account, handler: proxy)
+            let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1150, height: 800), configuration: config)
             view.navigationDelegate = self
             self.webView = view
-            view.load(URLRequest(url: provider.dashboardURL))
+            view.load(URLRequest(url: account.provider.dashboardURL))
 
             timeoutTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(timeout))
@@ -253,43 +261,32 @@ final class MediaServiceBackgroundRefresher: NSObject, WKScriptMessageHandler, W
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard !finished,
-              let payload = message.body as? [String: Any],
-              let kind = payload["kind"] as? String else { return }
-        if kind == "clerkUser" {
-            if let parsed = MediaServiceParser.parseClerkUser(
-                email: payload["email"] as? String,
-                name: payload["name"] as? String
-            ) {
-                observation.merge(parsed)
-            }
-            return
+        guard !finished, capture.receive(message) else { return }
+        let observation = capture.observation
+        // Billing, wallet and identity requests can finish in any order. Wait
+        // for the quiet period after the last change, bounded by the timeout.
+        if observation.creditsRemaining != nil, observation.creditsTotal != nil, observation.billing != MediaBilling() {
+            scheduleSettle()
+        } else {
+            settleTask?.cancel()
         }
-        if kind == "api",
-           let url = payload["url"] as? String,
-           let body = payload["body"] as? String,
-           let status = payload["status"] as? Int,
-           let data = body.data(using: .utf8),
-           let parsed = MediaServiceParser.parse(provider: provider, urlString: url, statusCode: status, data: data) {
-            observation.merge(parsed)
-            if observation.creditsRemaining != nil {
-                scheduleSettle()
-            }
-        }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        settleTask?.cancel()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !finished, let path = webView.url?.path.lowercased() else { return }
         if path.contains("login") || path.contains("sign-in") || path.contains("signin") {
-            observation.signedOut = true
-            scheduleSettle(delay: .seconds(1))
+            scheduleSettle()
         }
     }
 
-    private func scheduleSettle(delay: Duration = .milliseconds(1_500)) {
-        guard settleTask == nil else { return }
+    private func scheduleSettle() {
+        settleTask?.cancel()
         settleTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
             self?.complete()
         }
     }
@@ -302,8 +299,12 @@ final class MediaServiceBackgroundRefresher: NSObject, WKScriptMessageHandler, W
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.configuration.userContentController.removeAllScriptMessageHandlers()
+        var result = capture.observation
+        if !result.hasUsageData, let path = webView?.url?.path.lowercased(),
+           path.contains("login") || path.contains("sign-in") || path.contains("signin") {
+            result.signedOut = true
+        }
         webView = nil
-        let result = observation
         let cont = continuation
         continuation = nil
         cont?.resume(returning: result)

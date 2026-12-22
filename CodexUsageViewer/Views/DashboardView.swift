@@ -43,8 +43,10 @@ struct DashboardView: View {
         ), onDismiss: { Task { await store.cancelLogin() } }) { _ in
             ConnectionSheet(store: store)
         }
-        .sheet(item: $mediaStore.activeSignIn) { provider in
-            MediaServiceSignInSheet(provider: provider, store: mediaStore)
+        .sheet(item: $mediaStore.activeSignIn, onDismiss: {
+            if !store.isDemo { Task { await mediaStore.refreshAfterSignIn() } }
+        }) { request in
+            MediaServiceSignInSheet(request: request, store: mediaStore)
         }
         .sheet(item: $inspectingLimits) { account in
             AccountLimitsSheet(account: account, isDemo: store.isDemo)

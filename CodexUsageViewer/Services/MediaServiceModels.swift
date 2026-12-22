@@ -33,12 +33,13 @@ enum MediaServiceProvider: String, Codable, CaseIterable, Identifiable, Sendable
         }
     }
 
+    /// The home feeds often omit wallets, subscription status or the active workspace.
     var dashboardURL: URL {
         switch self {
-        case .higgsfield: return URL(string: "https://higgsfield.ai/")!
-        case .runway: return URL(string: "https://app.runwayml.com/")!
-        case .suno: return URL(string: "https://suno.com/create")!
-        case .mureka: return URL(string: "https://www.mureka.ai/")!
+        case .higgsfield: return URL(string: "https://higgsfield.ai/me/settings/subscription")!
+        case .runway: return URL(string: "https://app.runwayml.com/manage-plan")!
+        case .suno: return URL(string: "https://suno.com/account")!
+        case .mureka: return URL(string: "https://www.mureka.ai/subscribe")!
         }
     }
 
@@ -51,7 +52,12 @@ enum MediaServiceProvider: String, Codable, CaseIterable, Identifiable, Sendable
         }
     }
 
-    /// Fixed deterministic UUID per service for isolated persistent WKWebsiteDataStore storage.
+    // Reuse an existing app-owned profile so upgrades can reuse its sign-in
+    // session without reading or transferring cookies between profiles.
+    static var sharedDataStoreID: UUID { MediaServiceProvider.higgsfield.dataStoreID }
+
+    /// Original profile identifiers. Keep an existing connection on its original
+    /// profile until the user signs in again.
     var dataStoreID: UUID {
         switch self {
         case .higgsfield: return UUID(uuidString: "A4D5E2C1-1001-4B7A-9C3D-1F8E2A4B5C01")!
@@ -65,7 +71,7 @@ enum MediaServiceProvider: String, Codable, CaseIterable, Identifiable, Sendable
     var apiHostSuffixes: [String] {
         switch self {
         case .higgsfield: return ["higgsfield.ai"]
-        case .runway:     return ["runwayml.com", "runway.team"]
+        case .runway:     return ["runwayml.com", "runway.team", "runway.com"]
         case .suno:       return ["suno.com", "suno.ai"]
         case .mureka:     return ["mureka.ai", "mureka.cn"]
         }
@@ -81,6 +87,61 @@ enum MediaServiceState: String, Codable, Equatable, Sendable {
     case disconnected, connected, needsSignIn
 }
 
+struct MediaBilling: Codable, Equatable, Sendable {
+    enum Status: String, Codable, Sendable {
+        case active = "Active", cancelled = "Cancelled", paused = "Paused", pastDue = "Past due", expired = "Expired"
+    }
+
+    var cycle: String?
+    var status: Status?
+    var startedAt: Date?
+    var periodStart: Date?
+    var periodEnd: Date?
+    var renewsAt: Date?
+    var endsAt: Date?
+    var price: Double?
+    var currency: String?
+    var seats: Double?
+    var pricePerSeatUSD: Double?
+
+    mutating func merge(_ other: Self) {
+        cycle = other.cycle ?? cycle
+        // Some providers send a would-be charge date even on a cancelled subscription.
+        if status != .cancelled { status = other.status ?? status }
+        startedAt = other.startedAt ?? startedAt
+        periodStart = other.periodStart ?? periodStart
+        periodEnd = other.periodEnd ?? periodEnd
+        endsAt = other.endsAt ?? endsAt
+        price = other.price ?? price
+        currency = other.currency ?? currency
+        seats = other.seats ?? seats
+        pricePerSeatUSD = other.pricePerSeatUSD ?? pricePerSeatUSD
+        renewsAt = other.renewsAt ?? renewsAt
+        if status == .cancelled || status == .paused || status == .expired || endsAt != nil {
+            renewsAt = nil
+        }
+    }
+}
+
+struct MediaCreditDetails: Codable, Equatable, Sendable {
+    var planRemaining: Double?
+    var used: Double?
+    var totalGold: Double?
+    var usedGold: Double?
+    var purchased: Double?
+    var bonus: Double?
+    var bonusExpiresAt: Date?
+    var resetsAt: Date?
+    var additionalLimits: [Limit]?
+
+    struct Limit: Codable, Equatable, Sendable {
+        var name: String
+        var remaining: Double
+        var total: Double?
+        var resetsAt: Date?
+    }
+}
+
 struct MediaServiceAccount: Codable, Equatable, Identifiable, Sendable {
     var provider: MediaServiceProvider
     var state: MediaServiceState = .disconnected
@@ -89,15 +150,43 @@ struct MediaServiceAccount: Codable, Equatable, Identifiable, Sendable {
     var creditsRemaining: Double?
     var creditsTotal: Double?
     var creditsUnit: String?
-    var renewsAt: Date?
+    var billing: MediaBilling?
+    var creditDetails: MediaCreditDetails?
+    var usesSharedSession: Bool?
     var updatedAt: Date?
     var issue: String?
 
     var id: String { provider.rawValue }
     var isConnected: Bool { state == .connected }
 
+    var sessionID: UUID {
+        isConnected && usesSharedSession != true ? provider.dataStoreID : MediaServiceProvider.sharedDataStoreID
+    }
+
+    mutating func apply(_ observation: MediaServiceObservation, interactive: Bool = false, now: Date = .now) {
+        if observation.hasUsageData {
+            let previousLabel = isConnected && !interactive ? accountLabel : nil
+            usesSharedSession = sessionID == MediaServiceProvider.sharedDataStoreID
+            state = .connected
+            accountLabel = observation.accountLabel ?? previousLabel
+            plan = observation.plan
+            billing = observation.billing
+            creditsRemaining = observation.creditsRemaining
+            creditsTotal = observation.creditsTotal
+            creditsUnit = observation.creditsUnit
+            creditDetails = observation.details
+            updatedAt = now
+            issue = creditsRemaining == nil ? "Balance unavailable" : nil
+        } else if observation.signedOut {
+            state = .needsSignIn
+            issue = "Sign in again to refresh credits."
+        } else {
+            issue = "Couldn’t refresh usage"
+        }
+    }
+
     var remainingFraction: Double? {
-        guard let remaining = creditsRemaining, let total = creditsTotal, total > 0 else { return nil }
+        guard let remaining = creditDetails?.planRemaining ?? creditsRemaining, let total = creditsTotal, total > 0 else { return nil }
         return min(1, max(0, remaining / total))
     }
 
@@ -110,12 +199,15 @@ struct MediaServiceAccount: Codable, Equatable, Identifiable, Sendable {
     }
 
     func isStale(at date: Date = .now) -> Bool {
-        guard let updatedAt else { return true }
+        guard let updatedAt, creditDetails != nil else { return true }
+        let boundaries = [creditDetails?.resetsAt, billing?.periodEnd, billing?.endsAt, billing?.renewsAt]
+        if boundaries.compactMap({ $0 }).contains(where: { $0 <= date }) { return true }
+        if let bonus = creditDetails?.bonusExpiresAt, bonus > updatedAt, bonus <= date { return true }
         let age = date.timeIntervalSince(updatedAt)
         return age > CodexUsageViewerConstants.staleInterval || age < -60
     }
 
-    private static func formatNumber(_ value: Double, unit: String?) -> String {
+    static func formatNumber(_ value: Double, unit: String? = nil) -> String {
         guard value.isFinite, value >= 0 else { return "—" }
         if let unit, unit.uppercased() == "USD" {
             let formatter = NumberFormatter()
@@ -129,8 +221,8 @@ struct MediaServiceAccount: Codable, Equatable, Identifiable, Sendable {
         formatter.locale = Locale(identifier: "en_US")
         formatter.numberStyle = .decimal
         formatter.roundingMode = .down
-        formatter.maximumFractionDigits = value.rounded() == value ? 0 : 1
-        return formatter.string(from: NSNumber(value: value)) ?? "\(Int(value))"
+        formatter.maximumFractionDigits = 2
+        return formatter.string(from: NSNumber(value: value)) ?? "—"
     }
 
     static var defaults: [MediaServiceAccount] {
@@ -140,26 +232,31 @@ struct MediaServiceAccount: Codable, Equatable, Identifiable, Sendable {
     /// Clearly labeled synthetic sample data for Preview mode; never persisted.
     static var preview: [MediaServiceAccount] {
         let now = Date.now
+        func days(_ count: Int) -> Date { now.addingTimeInterval(Double(count) * 86_400) }
         return [
             MediaServiceAccount(
                 provider: .higgsfield, state: .connected, accountLabel: "studio@example.com",
-                plan: "Pro", creditsRemaining: 1_840, creditsTotal: 3_000,
-                renewsAt: now.addingTimeInterval(14 * 86_400), updatedAt: now
+                plan: "Ultra", creditsRemaining: 1_840.25, creditsTotal: 3_000,
+                billing: MediaBilling(cycle: "Monthly", status: .active, periodStart: days(-16), periodEnd: days(14)),
+                creditDetails: MediaCreditDetails(resetsAt: days(14)), updatedAt: now
             ),
             MediaServiceAccount(
                 provider: .runway, state: .connected, accountLabel: "studio@example.com",
-                plan: "Unlimited", creditsRemaining: 935, creditsTotal: 2_250,
-                renewsAt: now.addingTimeInterval(9 * 86_400), updatedAt: now
+                plan: "Creators", creditsRemaining: 935, creditsTotal: 2_250,
+                billing: MediaBilling(cycle: "Monthly", status: .cancelled, endsAt: days(9)),
+                creditDetails: MediaCreditDetails(planRemaining: 835, purchased: 100, resetsAt: days(9)), updatedAt: now
             ),
             MediaServiceAccount(
                 provider: .suno, state: .connected, accountLabel: "studio@example.com",
-                plan: "Premier", creditsRemaining: 8_420, creditsTotal: 10_000,
-                renewsAt: now.addingTimeInterval(21 * 86_400), updatedAt: now
+                plan: "Premier Plan", creditsRemaining: 8_420, creditsTotal: 10_000,
+                billing: MediaBilling(cycle: "Annual", status: .active, renewsAt: days(265)),
+                creditDetails: MediaCreditDetails(used: 1_580, resetsAt: days(21)), updatedAt: now
             ),
             MediaServiceAccount(
                 provider: .mureka, state: .connected, accountLabel: "studio@example.com",
-                plan: "Pro", creditsRemaining: 620, creditsTotal: 1_200,
-                renewsAt: now.addingTimeInterval(18 * 86_400), updatedAt: now
+                plan: "Pro", creditsRemaining: 620, creditsTotal: 1_200, creditsUnit: "Gold",
+                billing: MediaBilling(cycle: "Monthly", status: .active, periodStart: days(-12), renewsAt: days(18)),
+                creditDetails: MediaCreditDetails(), updatedAt: now
             )
         ]
     }

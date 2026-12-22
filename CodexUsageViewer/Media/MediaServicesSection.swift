@@ -4,6 +4,8 @@ struct MediaServicesSection: View {
     @ObservedObject var store: MediaServiceStore
     let isDemo: Bool
     @State private var disconnecting: MediaServiceProvider?
+    @State private var forgettingSignIn = false
+    @Environment(\.scenePhase) private var scenePhase
 
     private var accounts: [MediaServiceAccount] { store.displayedAccounts(isDemo: isDemo) }
     private var connectedCount: Int { accounts.filter(\.isConnected).count }
@@ -25,6 +27,29 @@ struct MediaServicesSection: View {
                     .foregroundStyle(.tertiary)
                     .monospacedDigit()
                 Spacer()
+                if !isDemo && accounts.count - connectedCount > 1 {
+                    Button("Connect all…", systemImage: "plus") {
+                        store.activeSignIn = MediaSignInRequest(providers: accounts.filter { !$0.isConnected }.map(\.provider))
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11, weight: .medium))
+                    .help("Connect the remaining services in one shared browser session")
+                }
+                if !isDemo {
+                    Menu {
+                        Button("Forget shared sign-in…", systemImage: "person.crop.circle.badge.minus") {
+                            forgettingSignIn = true
+                        }
+                    } label: {
+                        Image(systemName: "person.crop.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Shared browser session")
+                    .help("Creative services share a private sign-in session in this app")
+                }
                 if !isDemo && connectedCount > 0 {
                     Button {
                         Task { await store.refreshAll() }
@@ -52,12 +77,26 @@ struct MediaServicesSection: View {
                         account: account,
                         isDemo: isDemo,
                         isRefreshing: store.refreshingProviders.contains(account.provider),
-                        openSignIn: { store.activeSignIn = account.provider },
+                        openSignIn: { store.activeSignIn = MediaSignInRequest(providers: [account.provider]) },
                         refresh: { Task { await store.refresh(account.provider) } },
                         disconnect: { disconnecting = account.provider }
                     )
                 }
             }
+        }
+        .task(id: !isDemo && scenePhase == .active) {
+            guard !isDemo, scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await store.refreshAll(onlyIfNeeded: true)
+                do { try await Task.sleep(for: .seconds(300)) } catch { return }
+            }
+        }
+        .confirmationDialog("Forget shared sign-in?", isPresented: $forgettingSignIn, titleVisibility: .visible) {
+            Button("Forget sign-in", role: .destructive) {
+                Task { await store.forgetSharedSignIn() }
+            }
+        } message: {
+            Text("Clears Google and other sign-in sites in the shared browser. Creative service sessions and your regular browser are kept.")
         }
         .confirmationDialog(
             "Disconnect \(disconnecting?.displayName ?? "service")?",
@@ -70,7 +109,7 @@ struct MediaServicesSection: View {
                 disconnecting = nil
             }
         } message: {
-            Text("This clears the app’s private web session for this service. You can sign in again anytime.")
+            Text("This clears the service’s website data in the app. Your other services and the shared Google sign-in stay connected.")
         }
     }
 }
@@ -83,6 +122,7 @@ private struct MediaServiceCard: View {
     let refresh: () -> Void
     let disconnect: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showingDetails = false
 
     private var accent: Color {
         switch account.provider {
@@ -104,7 +144,7 @@ private struct MediaServiceCard: View {
                 }
             }
             .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 216, alignment: .topLeading)
             .background {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(Color(nsColor: .controlBackgroundColor).opacity(colorScheme == .dark ? 0.62 : 0.84))
@@ -121,7 +161,7 @@ private struct MediaServiceCard: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 5) {
             Image(systemName: account.provider.symbolName)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(accent)
@@ -132,6 +172,7 @@ private struct MediaServiceCard: View {
             Text(account.provider.displayName)
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
+                .layoutPriority(1)
 
             if account.isConnected, let plan = account.plan {
                 Text(plan)
@@ -140,10 +181,12 @@ private struct MediaServiceCard: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(accent.opacity(0.10), in: Capsule())
+                    .minimumScaleFactor(0.8)
+                    .help(plan)
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
 
             if isRefreshing {
                 ProgressView().controlSize(.mini)
@@ -152,7 +195,7 @@ private struct MediaServiceCard: View {
                     if account.isConnected {
                         Button("Refresh", systemImage: "arrow.clockwise", action: refresh)
                     }
-                    Button(account.isConnected ? "Open web session" : "Sign in", systemImage: "globe", action: openSignIn)
+                    Button(account.isConnected ? "Open billing page" : "Sign in", systemImage: "globe", action: openSignIn)
                     if account.state != .disconnected {
                         Divider()
                         Button("Disconnect…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: disconnect)
@@ -172,53 +215,109 @@ private struct MediaServiceCard: View {
     }
 
     private func connectedBody(now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let stale = account.isStale(at: now)
+        let billing = account.billing
+        let cycle = [billing?.cycle, billing?.status?.rawValue].compactMap { $0 }.joined(separator: " · ")
+        let summary = account.creditDetails
+        let hasExtras = (summary?.purchased ?? 0) > 0 || (summary?.planRemaining != nil && summary?.planRemaining != account.creditsRemaining)
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(account.formattedRemaining ?? "—")
+                Text(stale ? "—" : account.formattedRemaining ?? "—")
                     .font(.system(size: 24, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(account.formattedRemaining == nil ? Color.secondary : accent)
+                    .foregroundStyle(stale || account.creditsRemaining == nil ? Color.secondary : accent)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
-                if let total = account.formattedTotal {
-                    Text("/ \(total)")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                } else if account.creditsUnit == nil, account.formattedRemaining != nil {
-                    Text("credits")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                if let total = account.formattedTotal, !stale, !hasExtras {
+                    Text("/ \(total)").fontWeight(.medium).monospacedDigit()
                 }
+                Text(stale ? "Refresh needed" : account.creditsUnit ?? "credits")
+                    .lineLimit(1)
             }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
 
-            if let fraction = account.remainingFraction {
+            if let fraction = account.remainingFraction, !stale {
                 CodexUsageViewerQuotaTrack(remaining: Int((fraction * 100).rounded()), accent: accent, height: 4)
+                HStack {
+                    if hasExtras, let included = summary?.planRemaining, let total = account.formattedTotal {
+                        Text("Plan  \(MediaServiceAccount.formatNumber(included)) / \(total)")
+                    } else if let used = account.usedCredits {
+                        Text("\(MediaServiceAccount.formatNumber(used)) used")
+                    }
+                    Spacer()
+                    Text(fraction.formatted(.percent.precision(.fractionLength(0))) + " left")
+                }
+                .font(.system(size: 10, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            } else {
+                Text(account.issue ?? (stale ? "Sync to check the balance" : "Allowance unavailable"))
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+                    .frame(minHeight: 22)
             }
 
             Spacer(minLength: 0)
-
-            HStack(spacing: 4) {
-                if account.issue != nil || account.isStale(at: now) {
+            VStack(spacing: 5) {
+                line("Billing", value: cycle.isEmpty ? "Not reported" : cycle)
+                dateLine(account.billingEvent.label, date: account.billingEvent.date, now: now)
+                dateLine(account.resetLabel, date: summary?.resetsAt, now: now, fallback: account.resetFallback)
+            }
+            .font(.system(size: 10.5))
+            Divider()
+            HStack(spacing: 5) {
+                if account.issue != nil || stale {
                     Image(systemName: "clock.badge.exclamationmark")
                         .foregroundStyle(.orange)
+                        .accessibilityLabel(account.issue ?? "Refresh needed")
                 } else {
                     Circle().fill(accent.opacity(0.8)).frame(width: 4, height: 4)
                 }
-                Text(footerText(now: now))
+                Text(account.accountLabel ?? CodexUsageViewerFormatting.updated(account.updatedAt, now: now))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                if let renewsAt = account.renewsAt {
-                    Text("Renews \(renewsAt.formatted(.dateTime.month(.abbreviated).day()))")
-                        .lineLimit(1)
-                }
+                Button("Details") { showingDetails = true }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("\(account.provider.displayName) usage details")
+                    .popover(isPresented: $showingDetails) {
+                        MediaUsageDetails(account: account, now: now)
+                    }
             }
-            .font(.system(size: 9))
-            .foregroundStyle(.tertiary)
+            .font(.system(size: 10))
             .help([account.accountLabel, account.issue, CodexUsageViewerFormatting.updated(account.updatedAt, now: now)]
                 .compactMap { $0 }.joined(separator: " · "))
+        }
+    }
+
+    private func line(_ label: String, value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Text(value).fontWeight(.medium).monospacedDigit()
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.88)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func dateLine(_ label: String, date: Date?, now: Date, fallback: String = "Not reported") -> some View {
+        if let date {
+            let calendar = Calendar.current
+            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+            let short = date.formatted(.dateTime.month(.abbreviated).day())
+            let value = days >= 90 || date < now ? date.formatted(date: .abbreviated, time: .omitted)
+                : short + " · " + (days > 0 ? "\(days)d" : date.formatted(date: .omitted, time: .shortened))
+            line(label, value: value)
+                .help(date.formatted())
+                .accessibilityLabel("\(label) \(date.formatted())")
+        } else {
+            line(label, value: fallback)
         }
     }
 
@@ -239,11 +338,114 @@ private struct MediaServiceCard: View {
             .disabled(isDemo)
         }
     }
+}
 
-    private func footerText(now: Date) -> String {
-        if isDemo { return account.accountLabel ?? "Sample data" }
-        if let issue = account.issue { return issue }
-        if let label = account.accountLabel { return label }
-        return CodexUsageViewerFormatting.updated(account.updatedAt, now: now)
+private extension MediaServiceAccount {
+    var usedCredits: Double? {
+        if let used = creditDetails?.used { return used }
+        guard let included = creditDetails?.planRemaining, let total = creditsTotal, total >= included else { return nil }
+        return total - included
+    }
+
+    var billingEvent: (label: String, date: Date?) {
+        if let end = billing?.endsAt { return ("Ends", end) }
+        if billing?.status == .cancelled { return ("Ends", billing?.periodEnd) }
+        if let renewal = billing?.renewsAt { return ("Renews", renewal) }
+        return ("Period ends", billing?.periodEnd)
+    }
+
+    var resetLabel: String {
+        if let end = billing?.endsAt, let reset = creditDetails?.resetsAt, reset >= end {
+            return "Plan credits end"
+        }
+        return "Credit reset"
+    }
+
+    var resetFallback: String {
+        if provider == .higgsfield, billing?.status == .active, billing?.cycle == "Monthly" { return "On renewal" }
+        if provider == .mureka {
+            if (creditsTotal ?? 0) > 0, creditDetails?.planRemaining != nil { return "Monthly" }
+            if creditDetails?.additionalLimits?.contains(where: { $0.name == "Daily Gold" && ($0.total ?? 0) > 0 }) == true {
+                return "Daily"
+            }
+        }
+        return "Not reported"
+    }
+}
+
+private struct MediaUsageDetails: View {
+    let account: MediaServiceAccount
+    let now: Date
+
+    var body: some View {
+        let billing = account.billing
+        let credits = account.creditDetails
+        VStack(alignment: .leading, spacing: 8) {
+            Text(account.provider.displayName).font(.headline)
+            if let label = account.accountLabel { Text(label).textSelection(.enabled) }
+            Divider()
+            row("Plan", account.plan ?? "Not reported")
+            if let cycle = billing?.cycle { row("Billing", cycle) }
+            if let status = billing?.status { row("Subscription", status.rawValue) }
+            if let price = billing?.price, let currency = billing?.currency, currency.count == 3 {
+                row("Plan price", price.formatted(.currency(code: currency.uppercased())))
+            }
+            amount("Seats", billing?.seats)
+            if let price = billing?.pricePerSeatUSD { row("Price per seat", price.formatted(.currency(code: "USD"))) }
+            date("Subscribed", billing?.startedAt)
+            date("Period start", billing?.periodStart)
+            date("Period end", billing?.periodEnd)
+            date("Renews", billing?.renewsAt)
+            if billing?.endsAt != billing?.periodEnd { date("Ends", billing?.endsAt) }
+            Divider()
+            if !account.isStale(at: now) {
+                row("Available", account.formattedRemaining.map { "\($0) \(account.creditsUnit ?? "credits")" } ?? "Not reported")
+                amount("Plan allowance", account.creditsTotal)
+                amount("Plan balance", credits?.planRemaining)
+                amount("Plan used", account.usedCredits)
+                amount("Extra credits", credits?.purchased)
+                amount("Total Gold", credits?.totalGold)
+                amount("Gold used", credits?.usedGold)
+                if let bonus = credits?.bonus, bonus > 0 {
+                    amount("Including bonus", bonus)
+                    date("Bonus expires", credits?.bonusExpiresAt)
+                }
+                if let limits = credits?.additionalLimits {
+                    ForEach(limits, id: \.name) { limit in
+                        if let reset = limit.resetsAt, reset <= now {
+                            row(limit.name, "Refresh needed")
+                        } else {
+                            row(limit.name, MediaServiceAccount.formatNumber(limit.remaining)
+                                + (limit.total.map { " / " + MediaServiceAccount.formatNumber($0) } ?? ""))
+                        }
+                        if limit.resetsAt != credits?.resetsAt { date("\(limit.name) reset", limit.resetsAt) }
+                    }
+                }
+            } else {
+                Text("Refresh to check current balances.").foregroundStyle(.secondary)
+            }
+            row(account.resetLabel, credits?.resetsAt?.formatted() ?? account.resetFallback)
+            Divider()
+            if let issue = account.issue { Text(issue).foregroundStyle(.secondary) }
+            date("Updated", account.updatedAt)
+        }
+        .font(.callout)
+        .padding(18)
+        .frame(width: 330)
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        LabeledContent(label) {
+            Text(value).foregroundStyle(.primary).multilineTextAlignment(.trailing).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func date(_ label: String, _ value: Date?) -> some View {
+        if let value { row(label, value.formatted()) }
+    }
+
+    @ViewBuilder private func amount(_ label: String, _ value: Double?) -> some View {
+        if let value { row(label, MediaServiceAccount.formatNumber(value)) }
     }
 }
