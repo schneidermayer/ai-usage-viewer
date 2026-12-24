@@ -1,20 +1,8 @@
 import Darwin
 import Foundation
 
-enum MediaServiceProvider: String, Codable, CaseIterable, Identifiable, Sendable {
-    case higgsfield, runway, suno, mureka
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .higgsfield: return "Higgsfield"
-        case .runway: return "Runway"
-        case .suno: return "Suno"
-        case .mureka: return "Mureka"
-        }
-    }
-
+/// Web pages and private browser profiles. Never compiled into the widget.
+extension MediaServiceProvider {
     var domain: String {
         switch self {
         case .higgsfield: return "higgsfield.ai"
@@ -40,15 +28,6 @@ enum MediaServiceProvider: String, Codable, CaseIterable, Identifiable, Sendable
         case .runway: return URL(string: "https://app.runwayml.com/manage-plan")!
         case .suno: return URL(string: "https://suno.com/account")!
         case .mureka: return URL(string: "https://www.mureka.ai/subscribe")!
-        }
-    }
-
-    var symbolName: String {
-        switch self {
-        case .higgsfield: return "wand.and.sparkles"
-        case .runway: return "film"
-        case .suno: return "waveform"
-        case .mureka: return "music.note"
         }
     }
 
@@ -83,82 +62,7 @@ enum MediaServiceProvider: String, Codable, CaseIterable, Identifiable, Sendable
     }
 }
 
-enum MediaServiceState: String, Codable, Equatable, Sendable {
-    case disconnected, connected, needsSignIn
-}
-
-struct MediaBilling: Codable, Equatable, Sendable {
-    enum Status: String, Codable, Sendable {
-        case active = "Active", cancelled = "Cancelled", paused = "Paused", pastDue = "Past due", expired = "Expired"
-    }
-
-    var cycle: String?
-    var status: Status?
-    var startedAt: Date?
-    var periodStart: Date?
-    var periodEnd: Date?
-    var renewsAt: Date?
-    var endsAt: Date?
-    var price: Double?
-    var currency: String?
-    var seats: Double?
-    var pricePerSeatUSD: Double?
-
-    mutating func merge(_ other: Self) {
-        cycle = other.cycle ?? cycle
-        // Some providers send a would-be charge date even on a cancelled subscription.
-        if status != .cancelled { status = other.status ?? status }
-        startedAt = other.startedAt ?? startedAt
-        periodStart = other.periodStart ?? periodStart
-        periodEnd = other.periodEnd ?? periodEnd
-        endsAt = other.endsAt ?? endsAt
-        price = other.price ?? price
-        currency = other.currency ?? currency
-        seats = other.seats ?? seats
-        pricePerSeatUSD = other.pricePerSeatUSD ?? pricePerSeatUSD
-        renewsAt = other.renewsAt ?? renewsAt
-        if status == .cancelled || status == .paused || status == .expired || endsAt != nil {
-            renewsAt = nil
-        }
-    }
-}
-
-struct MediaCreditDetails: Codable, Equatable, Sendable {
-    var planRemaining: Double?
-    var used: Double?
-    var totalGold: Double?
-    var usedGold: Double?
-    var purchased: Double?
-    var bonus: Double?
-    var bonusExpiresAt: Date?
-    var resetsAt: Date?
-    var additionalLimits: [Limit]?
-
-    struct Limit: Codable, Equatable, Sendable {
-        var name: String
-        var remaining: Double
-        var total: Double?
-        var resetsAt: Date?
-    }
-}
-
-struct MediaServiceAccount: Codable, Equatable, Identifiable, Sendable {
-    var provider: MediaServiceProvider
-    var state: MediaServiceState = .disconnected
-    var accountLabel: String?
-    var plan: String?
-    var creditsRemaining: Double?
-    var creditsTotal: Double?
-    var creditsUnit: String?
-    var billing: MediaBilling?
-    var creditDetails: MediaCreditDetails?
-    var usesSharedSession: Bool?
-    var updatedAt: Date?
-    var issue: String?
-
-    var id: String { provider.rawValue }
-    var isConnected: Bool { state == .connected }
-
+extension MediaServiceAccount {
     var sessionID: UUID {
         isConnected && usesSharedSession != true ? provider.dataStoreID : MediaServiceProvider.sharedDataStoreID
     }
@@ -183,84 +87,6 @@ struct MediaServiceAccount: Codable, Equatable, Identifiable, Sendable {
         } else {
             issue = "Couldn’t refresh usage"
         }
-    }
-
-    var remainingFraction: Double? {
-        guard let remaining = creditDetails?.planRemaining ?? creditsRemaining, let total = creditsTotal, total > 0 else { return nil }
-        return min(1, max(0, remaining / total))
-    }
-
-    var formattedRemaining: String? {
-        creditsRemaining.map { Self.formatNumber($0, unit: creditsUnit) }
-    }
-
-    var formattedTotal: String? {
-        creditsTotal.map { Self.formatNumber($0, unit: creditsUnit) }
-    }
-
-    func isStale(at date: Date = .now) -> Bool {
-        guard isConnected, let updatedAt, creditDetails != nil else { return true }
-        // A failed attempt leaves the previous reading available only as history.
-        if issue != nil, creditsRemaining != nil { return true }
-        let boundaries = [creditDetails?.resetsAt, billing?.periodEnd, billing?.endsAt, billing?.renewsAt]
-        if boundaries.compactMap({ $0 }).contains(where: { $0 <= date }) { return true }
-        if let bonus = creditDetails?.bonusExpiresAt, bonus > updatedAt, bonus <= date { return true }
-        let age = date.timeIntervalSince(updatedAt)
-        return age > CodexUsageViewerConstants.staleInterval || age < -60
-    }
-
-    static func formatNumber(_ value: Double, unit: String? = nil) -> String {
-        guard value.isFinite, value >= 0 else { return "—" }
-        if let unit, unit.uppercased() == "USD" {
-            let formatter = NumberFormatter()
-            formatter.locale = Locale(identifier: "en_US")
-            formatter.numberStyle = .currency
-            formatter.currencyCode = "USD"
-            formatter.roundingMode = .down
-            return formatter.string(from: NSNumber(value: value)) ?? String(format: "$%.2f", value)
-        }
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.numberStyle = .decimal
-        formatter.roundingMode = .down
-        formatter.maximumFractionDigits = 2
-        return formatter.string(from: NSNumber(value: value)) ?? "—"
-    }
-
-    static var defaults: [MediaServiceAccount] {
-        MediaServiceProvider.allCases.map { MediaServiceAccount(provider: $0) }
-    }
-
-    /// Clearly labeled synthetic sample data for Preview mode; never persisted.
-    static var preview: [MediaServiceAccount] {
-        let now = Date.now
-        func days(_ count: Int) -> Date { now.addingTimeInterval(Double(count) * 86_400) }
-        return [
-            MediaServiceAccount(
-                provider: .higgsfield, state: .connected, accountLabel: "studio@example.com",
-                plan: "Ultra", creditsRemaining: 1_840.25, creditsTotal: 3_000,
-                billing: MediaBilling(cycle: "Monthly", status: .active, periodStart: days(-16), periodEnd: days(14)),
-                creditDetails: MediaCreditDetails(resetsAt: days(14)), updatedAt: now
-            ),
-            MediaServiceAccount(
-                provider: .runway, state: .connected, accountLabel: "studio@example.com",
-                plan: "Creators", creditsRemaining: 935, creditsTotal: 2_250,
-                billing: MediaBilling(cycle: "Monthly", status: .cancelled, endsAt: days(9)),
-                creditDetails: MediaCreditDetails(planRemaining: 835, purchased: 100, resetsAt: days(9)), updatedAt: now
-            ),
-            MediaServiceAccount(
-                provider: .suno, state: .connected, accountLabel: "studio@example.com",
-                plan: "Premier Plan", creditsRemaining: 8_420, creditsTotal: 10_000,
-                billing: MediaBilling(cycle: "Annual", status: .active, renewsAt: days(265)),
-                creditDetails: MediaCreditDetails(used: 1_580, resetsAt: days(21)), updatedAt: now
-            ),
-            MediaServiceAccount(
-                provider: .mureka, state: .connected, accountLabel: "studio@example.com",
-                plan: "Pro", creditsRemaining: 620, creditsTotal: 1_200, creditsUnit: "Gold",
-                billing: MediaBilling(cycle: "Monthly", status: .active, periodStart: days(-12), renewsAt: days(18)),
-                creditDetails: MediaCreditDetails(), updatedAt: now
-            )
-        ]
     }
 }
 
@@ -301,7 +127,8 @@ struct MediaRefreshQueue {
     }
 }
 
-/// App-only private storage for creative service snapshots. Never written to the App Group or widgets.
+/// App-only private storage for full creative service snapshots. Widgets receive
+/// a sanitized copy through `SharedSnapshotStore`.
 enum MediaServiceStorage {
     static var defaultFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -313,12 +140,7 @@ enum MediaServiceStorage {
               let decoded = try? JSONDecoder().decode([MediaServiceAccount].self, from: data) else {
             return MediaServiceAccount.defaults
         }
-        return normalize(decoded)
-    }
-
-    static func normalize(_ accounts: [MediaServiceAccount]) -> [MediaServiceAccount] {
-        let byProvider = Dictionary(accounts.map { ($0.provider, $0) }, uniquingKeysWith: { first, _ in first })
-        return MediaServiceProvider.allCases.map { byProvider[$0] ?? MediaServiceAccount(provider: $0) }
+        return MediaServiceAccount.normalized(decoded)
     }
 
     static func save(_ accounts: [MediaServiceAccount], to url: URL = defaultFileURL) throws {
@@ -327,7 +149,7 @@ enum MediaServiceStorage {
         if !manager.fileExists(atPath: directory.path) {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
-        let data = try JSONEncoder().encode(normalize(accounts))
+        let data = try JSONEncoder().encode(MediaServiceAccount.normalized(accounts))
         let temp = directory.appendingPathComponent(".media-services-\(UUID().uuidString).tmp")
         guard manager.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             throw CocoaError(.fileWriteUnknown)

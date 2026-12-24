@@ -22,7 +22,7 @@ extension AccountSnapshot {
         usage(for: weeklyWindow, at: date)
     }
 
-    /// Historical context for the app only. A failed or stale reading never becomes current again.
+    /// Historical context for the app and Overview widget only. A failed or stale reading never becomes current again.
     func lastReportedRemainingPercent(for window: QuotaWindow, at date: Date) -> Int? {
         guard isConnected, issue != nil || isStale(at: date),
               let updatedAt, updatedAt <= date,
@@ -111,7 +111,7 @@ struct QuotaResetProgress: Equatable {
 }
 
 enum WeeklyWidgetTimeline {
-    static func dates(snapshot: UsageSnapshot, now: Date, reloadAt: Date) -> [Date] {
+    static func dates(snapshot: UsageSnapshot, creative: [MediaServiceAccount] = [], now: Date, reloadAt: Date) -> [Date] {
         var dates = [now, reloadAt]
         // Update countdowns from cached data; the host controls delivery.
         var tick = now.addingTimeInterval(5 * 60)
@@ -128,6 +128,10 @@ enum WeeklyWidgetTimeline {
         for account in snapshot.accounts {
             let changes = [account.fiveHourWindow, account.weeklyWindow, account.fableWindow].map { $0?.resetDate }
                 + [account.resetCredits, account.fableResetCredits].map { $0?.expiryDate }
+            dates += changes.compactMap { $0 }.filter { $0 > now && $0 < reloadAt }
+        }
+        for account in creative where account.isConnected {
+            let changes = [account.updatedAt?.addingTimeInterval(CodexUsageViewerConstants.staleInterval + 1)] + account.expiryBoundaries
             dates += changes.compactMap { $0 }.filter { $0 > now && $0 < reloadAt }
         }
         return Set(dates).sorted()

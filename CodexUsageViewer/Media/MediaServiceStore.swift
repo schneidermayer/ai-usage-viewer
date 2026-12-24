@@ -1,8 +1,10 @@
 import Combine
 import Foundation
 import WebKit
+import WidgetKit
 
-/// App-only store for consumer creative services. Never shared with widgets or the LaunchAgent.
+/// App-owned store for consumer creative services. The Overview widget receives a
+/// sanitized copy; browser sessions never leave the app.
 @MainActor
 final class MediaServiceStore: ObservableObject {
     @Published private(set) var accounts: [MediaServiceAccount]
@@ -20,6 +22,7 @@ final class MediaServiceStore: ObservableObject {
     init(fileURL: URL = MediaServiceStorage.defaultFileURL) {
         self.fileURL = fileURL
         self.accounts = MediaServiceStorage.load(from: fileURL)
+        publishToWidget()
     }
 
     func displayedAccounts(isDemo: Bool) -> [MediaServiceAccount] {
@@ -113,5 +116,11 @@ final class MediaServiceStore: ObservableObject {
 
     private func persist() {
         try? MediaServiceStorage.save(accounts, to: fileURL)
+        publishToWidget()
+    }
+
+    private func publishToWidget() {
+        guard (try? SharedSnapshotStore.saveCreative(accounts)) == true else { return }
+        WidgetCenter.shared.reloadTimelines(ofKind: CodexUsageViewerConstants.overviewWidgetKind)
     }
 }

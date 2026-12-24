@@ -18,7 +18,7 @@ let package = Package(
             ],
             sources: [
                 "Shared/UsageModels.swift", "Shared/WeeklyUsage.swift", "Shared/CodexUsageViewerVersion.swift",
-                "Shared/SharedSnapshotStore.swift", "Background", "CodexUsageViewer/Media/MediaServiceCaptureScript.swift",
+                "Shared/SharedSnapshotStore.swift", "Shared/MediaServiceAccount.swift", "Background", "CodexUsageViewer/Media/MediaServiceCaptureScript.swift",
                 "CodexUsageViewer/Services", "CodexUsageViewer/CodexUsageViewerStore.swift"
             ]
         ),

@@ -10,6 +10,15 @@ enum CodexUsageViewerPalette {
         [mint, lilac, apricot][abs(index) % 3]
     }
 
+    static func accent(for service: MediaServiceProvider) -> Color {
+        switch service {
+        case .higgsfield: return mint
+        case .runway: return lilac
+        case .suno: return apricot
+        case .mureka: return Color(red: 0.30, green: 0.56, blue: 0.88)
+        }
+    }
+
     static func index(for accountID: String) -> Int {
         CodexUsageViewerConstants.accountIDs.firstIndex(of: accountID) ?? 0
     }
@@ -175,6 +184,15 @@ enum CodexUsageViewerFormatting {
             return remainder == 0 ? "Resets in \(hours)h" : "Resets in \(hours)h \(remainder)m"
         }
         return "Resets \(reset.formatted(.dateTime.weekday(.abbreviated).hour().minute()))"
+    }
+
+    /// A billing date with the days left, or the time when it is today.
+    static func day(_ date: Date, now: Date = .now) -> String {
+        let calendar = Calendar.current
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        if days >= 90 || date < now { return date.formatted(date: .abbreviated, time: .omitted) }
+        return date.formatted(.dateTime.month(.abbreviated).day()) + " · "
+            + (days > 0 ? "\(days)d" : date.formatted(date: .omitted, time: .shortened))
     }
 
     static func updated(_ date: Date?, now: Date = .now) -> String {

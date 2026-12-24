@@ -309,4 +309,25 @@ final class WeeklyUsageTests: XCTestCase {
         let dates = WeeklyWidgetTimeline.dates(snapshot: snapshot, now: now, reloadAt: now.addingTimeInterval(900))
         XCTAssertTrue(dates.contains(now.addingTimeInterval(CodexUsageViewerConstants.staleInterval + 1)))
     }
+
+    func testOverviewTimelineUpdatesWhenCreativeBalancesBecomeUnknown() {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let reload = now.addingTimeInterval(900)
+        let reset = now.addingTimeInterval(130)
+        var service = MediaServiceAccount(provider: .suno, state: .connected, creditsRemaining: 10,
+                                          creditDetails: MediaCreditDetails(resetsAt: reset), updatedAt: now.addingTimeInterval(-60))
+        let snapshot = UsageSnapshot(accounts: [], savedAt: now)
+        let staleAt = now.addingTimeInterval(-60 + CodexUsageViewerConstants.staleInterval + 1)
+        let dates = WeeklyWidgetTimeline.dates(snapshot: snapshot, creative: [service], now: now, reloadAt: reload)
+        XCTAssertTrue(dates.contains(reset))
+        XCTAssertTrue(dates.contains(staleAt))
+        XCTAssertFalse(service.isStale(at: now))
+        XCTAssertTrue(service.isStale(at: reset))
+        service.creditDetails?.resetsAt = nil
+        XCTAssertTrue(service.isStale(at: staleAt))
+
+        let plain = WeeklyWidgetTimeline.dates(snapshot: snapshot, now: now, reloadAt: reload)
+        service.state = .disconnected
+        XCTAssertEqual(WeeklyWidgetTimeline.dates(snapshot: snapshot, creative: [service], now: now, reloadAt: reload), plain)
+    }
 }

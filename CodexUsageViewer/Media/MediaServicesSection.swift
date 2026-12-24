@@ -26,9 +26,6 @@ struct MediaServicesSection: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
-                Text("·  App only")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
                 Spacer()
                 if !isDemo && accounts.count - connectedCount > 1 {
                     Button("Connect all…", systemImage: "plus") {
@@ -160,14 +157,7 @@ private struct MediaServiceCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var showingDetails = false
 
-    private var accent: Color {
-        switch account.provider {
-        case .higgsfield: return CodexUsageViewerPalette.mint
-        case .runway:     return CodexUsageViewerPalette.lilac
-        case .suno:       return CodexUsageViewerPalette.apricot
-        case .mureka:     return Color(red: 0.30, green: 0.56, blue: 0.88)
-        }
-    }
+    private var accent: Color { CodexUsageViewerPalette.accent(for: account.provider) }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
@@ -349,12 +339,7 @@ private struct MediaServiceCard: View {
     @ViewBuilder
     private func dateLine(_ label: String, date: Date?, now: Date, fallback: String = "Not reported") -> some View {
         if let date {
-            let calendar = Calendar.current
-            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
-            let short = date.formatted(.dateTime.month(.abbreviated).day())
-            let value = days >= 90 || date < now ? date.formatted(date: .abbreviated, time: .omitted)
-                : short + " · " + (days > 0 ? "\(days)d" : date.formatted(date: .omitted, time: .shortened))
-            line(label, value: value)
+            line(label, value: CodexUsageViewerFormatting.day(date, now: now))
                 .help(date.formatted())
                 .accessibilityLabel("\(label) \(date.formatted())")
         } else {
@@ -378,39 +363,6 @@ private struct MediaServiceCard: View {
             .controlSize(.small)
             .disabled(isDemo)
         }
-    }
-}
-
-private extension MediaServiceAccount {
-    var usedCredits: Double? {
-        if let used = creditDetails?.used { return used }
-        guard let included = creditDetails?.planRemaining, let total = creditsTotal, total >= included else { return nil }
-        return total - included
-    }
-
-    var billingEvent: (label: String, date: Date?) {
-        if let end = billing?.endsAt { return ("Ends", end) }
-        if billing?.status == .cancelled { return ("Ends", billing?.periodEnd) }
-        if let renewal = billing?.renewsAt { return ("Renews", renewal) }
-        return ("Period ends", billing?.periodEnd)
-    }
-
-    var resetLabel: String {
-        if let end = billing?.endsAt, let reset = creditDetails?.resetsAt, reset >= end {
-            return "Plan credits end"
-        }
-        return "Credit reset"
-    }
-
-    var resetFallback: String {
-        if provider == .higgsfield, billing?.status == .active, billing?.cycle == "Monthly" { return "On renewal" }
-        if provider == .mureka {
-            if (creditsTotal ?? 0) > 0, creditDetails?.planRemaining != nil { return "Monthly" }
-            if creditDetails?.additionalLimits?.contains(where: { $0.name == "Daily Gold" && ($0.total ?? 0) > 0 }) == true {
-                return "Daily"
-            }
-        }
-        return "Not reported"
     }
 }
 
