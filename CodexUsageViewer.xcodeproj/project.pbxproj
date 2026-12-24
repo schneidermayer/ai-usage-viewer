@@ -47,6 +47,7 @@
 		AE56398C5E30260662CB9F55 /* ClaudeConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6339B13D22B2927DC4BDDEC9 /* ClaudeConnection.swift */; };
 		B030472EA3231E81540E4687 /* MediaServiceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 925998842AB05238D74796A3 /* MediaServiceModels.swift */; };
 		B0C95E9ED884B39A4CA57773 /* CodexUsageViewerVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A68A38EEAB32F6C12A8805F5 /* CodexUsageViewerVersion.swift */; };
+		2B883C8AEE71253BFCC544A4 /* MediaServiceCaptureScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A43B173B69DA40F7BBA302 /* MediaServiceCaptureScript.swift */; };
 		B19DD2E3E2BAC695DA87E8A5 /* MediaServiceWebSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F22BA8F9FED630BF5FC1A39 /* MediaServiceWebSession.swift */; };
 		B96EC912D4BE079A02DD902C /* MediaServiceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 222792E1FDBFD4FC9B2E62BA /* MediaServiceStore.swift */; };
 		BAA84F4A3E434EC9A15F0629 /* CodexUsageViewerStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF234E0C4900DCB7697F09EE /* CodexUsageViewerStyle.swift */; };
@@ -147,6 +148,7 @@
 		925998842AB05238D74796A3 /* MediaServiceModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MediaServiceModels.swift; path = Services/MediaServiceModels.swift; sourceTree = "<group>"; };
 		94C9FEB4A6FB2E0FCF736FF2 /* CodexRPCFramer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CodexRPCFramer.swift; path = Services/CodexRPCFramer.swift; sourceTree = "<group>"; };
 		9F1D4AE7F20E7DFE089B8D33 /* ChromeProfiles.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChromeProfiles.swift; path = Services/ChromeProfiles.swift; sourceTree = "<group>"; };
+		B7A43B173B69DA40F7BBA302 /* MediaServiceCaptureScript.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MediaServiceCaptureScript.swift; path = Media/MediaServiceCaptureScript.swift; sourceTree = "<group>"; };
 		9F22BA8F9FED630BF5FC1A39 /* MediaServiceWebSession.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MediaServiceWebSession.swift; path = Media/MediaServiceWebSession.swift; sourceTree = "<group>"; };
 		A090B73E3ECE167E74527EBC /* CodexUsageViewerWidget.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = CodexUsageViewerWidget.entitlements; sourceTree = "<group>"; };
 		A68A38EEAB32F6C12A8805F5 /* CodexUsageViewerVersion.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CodexUsageViewerVersion.swift; sourceTree = "<group>"; };
@@ -202,6 +204,7 @@
 				4F2F52EFED0D91EC64477ABB /* CodexUsageViewerStore.swift */,
 				BA135619E722DAC8D6BF92AA /* MediaServiceSignInSheet.swift */,
 				222792E1FDBFD4FC9B2E62BA /* MediaServiceStore.swift */,
+				B7A43B173B69DA40F7BBA302 /* MediaServiceCaptureScript.swift */,
 				9F22BA8F9FED630BF5FC1A39 /* MediaServiceWebSession.swift */,
 				D07B4B810BC574BA4D4F63B8 /* MediaServicesSection.swift */,
 				9F1D4AE7F20E7DFE089B8D33 /* ChromeProfiles.swift */,
@@ -526,6 +529,7 @@
 				E99F701F3EBDC268F46E7CC9 /* CodexUsageViewerStore.swift in Sources */,
 				FF5C0C9DDE2A2277C78256DE /* MediaServiceSignInSheet.swift in Sources */,
 				B96EC912D4BE079A02DD902C /* MediaServiceStore.swift in Sources */,
+				2B883C8AEE71253BFCC544A4 /* MediaServiceCaptureScript.swift in Sources */,
 				B19DD2E3E2BAC695DA87E8A5 /* MediaServiceWebSession.swift in Sources */,
 				0FFFE0B30AA0B0B6CEC6AF77 /* MediaServicesSection.swift in Sources */,
 				CE1FCC1FB23794C6ACC272F7 /* ChromeProfiles.swift in Sources */,
@@ -668,7 +672,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 2.4;
+				MARKETING_VERSION = 2.5;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -781,7 +785,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 2.4;
+				MARKETING_VERSION = 2.5;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				OTHER_CODE_SIGN_FLAGS = "--timestamp";

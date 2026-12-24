@@ -61,6 +61,10 @@ private struct MediaServiceSignInPage: View {
                         if observation.hasUsageData {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(CodexUsageViewerPalette.mint)
                             Text(summary(observation)).lineLimit(1)
+                        } else if observation.signedOut {
+                            Label("Sign in again here, then open Billing.", systemImage: "person.crop.circle.badge.exclamationmark")
+                        } else if let issue = controller.loadIssue {
+                            Label(issue, systemImage: "exclamationmark.triangle")
                         } else {
                             if controller.isLoading { ProgressView().controlSize(.mini) }
                             Text("After signing in, open Billing if credits don’t appear.")
@@ -112,7 +116,7 @@ private struct MediaServiceSignInPage: View {
         let balance = observation.creditsRemaining.map {
             "\(MediaServiceAccount.formatNumber($0)) \(observation.creditsUnit ?? "credits")"
         }
-        return [observation.plan, balance, observation.accountLabel].compactMap { $0 }.joined(separator: " · ")
+        return [observation.plan, balance ?? "Balance unavailable", observation.accountLabel].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

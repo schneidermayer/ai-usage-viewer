@@ -175,7 +175,7 @@ struct MediaServiceAccount: Codable, Equatable, Identifiable, Sendable {
             creditsTotal = observation.creditsTotal
             creditsUnit = observation.creditsUnit
             creditDetails = observation.details
-            updatedAt = now
+            updatedAt = observation.readAt ?? now
             issue = creditsRemaining == nil ? "Balance unavailable" : nil
         } else if observation.signedOut {
             state = .needsSignIn
@@ -199,7 +199,9 @@ struct MediaServiceAccount: Codable, Equatable, Identifiable, Sendable {
     }
 
     func isStale(at date: Date = .now) -> Bool {
-        guard let updatedAt, creditDetails != nil else { return true }
+        guard isConnected, let updatedAt, creditDetails != nil else { return true }
+        // A failed attempt leaves the previous reading available only as history.
+        if issue != nil, creditsRemaining != nil { return true }
         let boundaries = [creditDetails?.resetsAt, billing?.periodEnd, billing?.endsAt, billing?.renewsAt]
         if boundaries.compactMap({ $0 }).contains(where: { $0 <= date }) { return true }
         if let bonus = creditDetails?.bonusExpiresAt, bonus > updatedAt, bonus <= date { return true }

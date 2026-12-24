@@ -41,15 +41,15 @@ Missing data, failed updates, expired limits, and data older than ten minutes ar
 
 ## Creative Services
 
-Higgsfield, Runway, Suno and Mureka appear in the app only. Choose **Connect all…** when two or more services still need sign-in, or **Connect** on a single card. Sign in, then choose **Save & Next** or **Done**. You can skip a service. If the site hasn't loaded usage yet, choose **Billing** in the sign-in window.
+Higgsfield, Runway, Suno and Mureka appear in the app only. Choose **Connect all…** when two or more services still need sign-in, or **Connect** on a single card. Sign in, then choose **Save & Next** or **Done**. You can skip a service. If usage doesn't appear, choose **Billing** in the sign-in window. If the app still can't detect usage, check that you're signed in there and choose **Reload**. **Done** becomes available when the app detects billing or usage data.
 
 New connections and reconnects share one persistent browser profile inside the app. A site may still ask you to select your Google account or approve access. Existing connections keep using their original profiles until they need sign-in again. **Disconnect** clears that service. The person menu’s **Forget shared sign-in…** clears shared sign-in sites, including Google, while keeping service domains. Opening a page in your regular browser uses that browser's separate session.
 
 Choose **Sync** to reload billing pages. The app also checks for updates every five minutes while the dashboard is active. It loads up to two pages at once and finishes the current batch if you switch windows. You can still refresh widget accounts during a creative sync.
 
-The large balance includes available extras where reported. The bar tracks the plan allowance. **Details** shows the available breakdown, billing period, renewal or cancellation, credit reset times and extra limits. A monthly credit reset can occur during an annual subscription. Missing dates stay unknown. These website responses can change, and some services only provide a reset frequency.
+The large balance includes available extras where reported. The bar tracks the plan allowance. **Details** shows the available breakdown, billing period, renewal or cancellation, credit reset times and extra limits. A monthly credit reset can occur during an annual subscription. Missing dates stay unknown. After a failed refresh, the previous balance appears only under **Last reported** in **Details**. These website responses can change, and some services only provide a reset frequency.
 
-WebKit manages the sign-in data. The app observes selected usage and account fields on service pages and keeps the snapshot in a private file outside the widget App Group. It never imports cookies from your browser or credentials from MCP clients.
+WebKit manages the sign-in data. The app reads selected usage and account fields from service responses, including billing data delivered with Suno’s account page, and keeps the snapshot in a private file outside the widget App Group. It never imports cookies from your browser or credentials from MCP clients.
 
 ## Build and test
 
