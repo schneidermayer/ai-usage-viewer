@@ -137,8 +137,9 @@ enum ProcessSupport {
     /// Configures `child` to launch `executable`, wrapping with the helper worker launcher when active.
     @MainActor
     static func configureWorkerLaunch(_ child: Process, executable: URL, arguments: [String]) -> Bool {
-        // A scheduled check and a manual one can share the same long-lived CLI.
-        child.qualityOfService = .utility
+        // Scheduled and manual reads share a CLI. Utility I/O can stall past
+        // the request deadline under disk load, even during startup.
+        child.qualityOfService = .default
         if let launcher = CodexConnection.workerLauncherURL {
             child.executableURL = launcher
             child.arguments = ["--codex-worker", String(getpid()), String(getpgrp()), executable.path] + arguments

@@ -492,13 +492,13 @@ final class ClaudeConnectionTests: XCTestCase {
         let fixture = try fixture()
         defer { fixture.remove() }
         for stoppedPath in ["/api/oauth/profile", "/api/oauth/organizations/org-fixture/prepaid/credits"] {
-            var started = false
+            let started = expectation(description: "Billing request started for \(stoppedPath)")
             let connection = fixture.connection(load: { _ in
                 ClaudeOAuthCredential(accessToken: "fixture", refreshToken: nil, expiresAt: .now.addingTimeInterval(600), scopes: [])
             }, fetch: { request in
                 let path = request.url!.path
                 if path == stoppedPath {
-                    started = true
+                    started.fulfill()
                     try await Task.sleep(for: .milliseconds(100))
                 }
                 let body = path == "/api/oauth/usage" ? #"{"seven_day":{"utilization":40}}"#
@@ -507,7 +507,7 @@ final class ClaudeConnectionTests: XCTestCase {
                 return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             })
             let pending = Task { try await connection.readLimits() }
-            while !started { try await Task.sleep(for: .milliseconds(5)) }
+            await fulfillment(of: [started], timeout: 10)
             connection.stop()
             do { _ = try await pending.value; XCTFail("Expected stopped billing read") }
             catch { XCTAssertEqual(error as? ClaudeConnectionError, .stopped, stoppedPath) }
@@ -517,19 +517,19 @@ final class ClaudeConnectionTests: XCTestCase {
     func testCanceledBillingReadDoesNotReturnUsageAsSuccessfulRefresh() async throws {
         let fixture = try fixture()
         defer { fixture.remove() }
-        var started = false
+        let started = expectation(description: "Profile request started")
         let connection = fixture.connection(load: { _ in
             ClaudeOAuthCredential(accessToken: "fixture", refreshToken: nil, expiresAt: .now.addingTimeInterval(600), scopes: [])
         }, fetch: { request in
             if request.url!.path == "/api/oauth/profile" {
-                started = true
+                started.fulfill()
                 try await Task.sleep(for: .seconds(5))
             }
             return (Data(#"{"seven_day":{"utilization":40}}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         })
         defer { connection.stop() }
         let pending = Task { try await connection.readLimits() }
-        while !started { try await Task.sleep(for: .milliseconds(5)) }
+        await fulfillment(of: [started], timeout: 10)
         pending.cancel()
         do { _ = try await pending.value; XCTFail("Expected canceled billing read") }
         catch { XCTAssertTrue(error is CancellationError) }
@@ -609,16 +609,16 @@ final class ClaudeConnectionTests: XCTestCase {
     func testStoppedConnectionDiscardsInFlightUsageResponse() async throws {
         let fixture = try fixture()
         defer { fixture.remove() }
-        var started = false
+        let started = expectation(description: "Usage request started")
         let connection = fixture.connection(load: { _ in
             ClaudeOAuthCredential(accessToken: "fixture", refreshToken: nil, expiresAt: .now.addingTimeInterval(600), scopes: [])
         }, fetch: { request in
-            started = true
+            started.fulfill()
             try await Task.sleep(for: .milliseconds(100))
             return (Data(#"{"seven_day":{"utilization":0}}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         })
         let pending = Task { try await connection.readLimits() }
-        while !started { try await Task.sleep(for: .milliseconds(5)) }
+        await fulfillment(of: [started], timeout: 10)
         connection.stop()
         do { _ = try await pending.value; XCTFail("Expected stopped connection") }
         catch { XCTAssertEqual(error as? ClaudeConnectionError, .stopped) }
