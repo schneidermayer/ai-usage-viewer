@@ -3,6 +3,17 @@ import XCTest
 @testable import CodexUsageViewerCore
 
 final class MediaServiceParserTests: XCTestCase {
+    func testBackgroundRefreshWaitsForBalanceAndAllowsOptionalBillingToArrive() {
+        var observation = MediaServiceObservation(plan: "Premier", creditsTotal: 10_000)
+        XCTAssertNil(observation.backgroundSettleDelay)
+        observation.creditsRemaining = 0
+        XCTAssertEqual(observation.backgroundSettleDelay, 8)
+        observation.billing.status = .active
+        XCTAssertEqual(observation.backgroundSettleDelay, 2)
+        observation.merge(.init(signedOut: true))
+        XCTAssertNil(observation.backgroundSettleDelay)
+    }
+
     func testMediaSyncLimitsPageLoadsAndCoalescesRepeatedActivations() throws {
         var queue = MediaRefreshQueue()
         let accounts = MediaServiceAccount.preview

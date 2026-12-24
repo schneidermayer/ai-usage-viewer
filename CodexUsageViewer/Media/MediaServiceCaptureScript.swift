@@ -112,8 +112,8 @@ enum MediaServiceCaptureScript {
     }
 
     // Suno can hydrate its billing query from a server-rendered Next.js record.
-    // Read only the referenced billing row. Do not execute scripts, inspect the
-    // session row, or pass viewer IDs or unfiltered page data across the bridge.
+    // Read the referenced billing row and compare the public viewer metadata
+    // in the page. Never forward viewer IDs, session data or unfiltered rows.
     private static let sunoBilling = #"""
     function initialBilling() {
       if (location.hostname !== 'suno.com' && location.hostname !== 'www.suno.com') return;
@@ -139,11 +139,29 @@ enum MediaServiceCaptureScript {
       const row = rows.find(line => line.startsWith(id + ':{'));
       if (!row) return;
       const seed = JSON.parse(row.slice(id.length + 1));
-      const sameViewer = seed.viewer?.userId === viewer.userId && !seed.viewer.impersonating &&
-        seed.viewer.sessionStatus === viewer.sessionStatus;
-      const referencesViewer = typeof seed.viewer === 'string' &&
-        seed.viewer.startsWith('$' + props.split(':', 1)[0] + ':') && seed.viewer.endsWith(':serverViewerIdentity');
-      if ((!sameViewer && !referencesViewer) || !seed.data || !Number.isFinite(seed.readAt)) return;
+      let billingViewer = seed.viewer;
+      if (typeof billingViewer === 'string') {
+        const ref = /^\$([a-f0-9]+):viewer$/.exec(billingViewer);
+        if (ref && props.includes('"serverSession":"$@' + ref[1] + '"')) {
+          // Suno can reuse the leading viewer object on the session record.
+          // Limit the match to that first field, never decode the rest of the record.
+          const record = rows.find(line => line.startsWith(ref[1] + ':{"viewer":'));
+          const raw = /^[a-f0-9]+:\{"viewer":(\{[^{}]{1,512}\})[,}]/.exec(record)?.[1];
+          if (!raw) return;
+          billingViewer = JSON.parse(raw);
+        } else if (billingViewer.startsWith('$' + props.split(':', 1)[0] + ':') &&
+                   billingViewer.endsWith(':serverViewerIdentity')) {
+          const path = billingViewer.split(':').slice(1);
+          if (path.length > 32) return;
+          billingViewer = JSON.parse(props.slice(props.indexOf(':') + 1));
+          for (const key of path) {
+            if (!billingViewer || !Object.hasOwn(billingViewer, key)) return;
+            billingViewer = billingViewer[key];
+          }
+        } else return;
+      }
+      if (billingViewer?.userId !== viewer.userId || billingViewer.impersonating ||
+          billingViewer.sessionStatus !== viewer.sessionStatus || !seed.data || !Number.isFinite(seed.readAt)) return;
       const body = filteredBody(seed.data);
       if (body && body.length <= 524288) {
         identify();

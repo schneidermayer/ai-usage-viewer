@@ -42,13 +42,16 @@ final class MediaServiceCaptureScriptTests: XCTestCase {
         return try XCTUnwrap(js.objectForKeyedSubscript("messages")?.toArray() as? [[String: Any]])
     }
 
-    private func sunoPage(viewer: String = #"{"userId":"member","sessionStatus":"user"}"#, timestamp: Int64 = 1_799_999_998_000) -> String {
+    private func sunoPage(viewer: String = #"{"userId":"member","sessionStatus":"user"}"#,
+                          sessionViewer: String = "props.serverViewerIdentity",
+                          timestamp: Int64 = 1_799_999_998_000) -> String {
         #"""
         const props = {serverViewerIdentity:{sessionStatus:'user',userId:'member',impersonating:false},
                        serverSession:'$@8b',serverBillingInfo:'$@8c'};
         const seed = {viewer:\#(viewer),readAt:\#(timestamp),
                       data:{total_credits_left:0,monthly_limit:10000,plan:{name:'Premier',other:'omit'}}};
-        const stream = 'a:' + JSON.stringify(['$',props]) + '\n8b:{"private":"omit"}\n8c:' + JSON.stringify(seed) + '\n';
+        const session = {viewer:\#(sessionViewer),private:'omit'};
+        const stream = 'a:' + JSON.stringify(['$',props]) + '\n8b:' + JSON.stringify(session) + '\n8c:' + JSON.stringify(seed) + '\n';
         document.scripts = [stream.slice(0,40),stream.slice(40)].map(part => ({
           textContent: 'self.__next_f.push(' + JSON.stringify([1,part]) + ')'
         }));
@@ -57,7 +60,7 @@ final class MediaServiceCaptureScriptTests: XCTestCase {
     }
 
     func testSunoServerBillingWithoutFetchCanBeSavedAndLiveBillingWins() throws {
-        for viewer in [#"{"userId":"member","sessionStatus":"user"}"#, #""$a:1:serverViewerIdentity""#] {
+        for viewer in [#"{"userId":"member","sessionStatus":"user"}"#, #""$a:1:serverViewerIdentity""#, #""$8b:viewer""#] {
             let payloads = try messages(.suno, script: sunoPage(viewer: viewer) + """
             \nfetch('https://suno.com/a/api/billing/info/?fresh=true', {total_credits_left:7});
             """)
@@ -79,6 +82,20 @@ final class MediaServiceCaptureScriptTests: XCTestCase {
             XCTAssertNil(capture.observation.readAt)
             XCTAssertFalse(capture.receivePayload(initial, now: now))
         }
+    }
+
+    func testSunoOnlyAcceptsTheReferencedSignedInViewer() throws {
+        let ref = #""$8b:viewer""#
+        for sessionViewer in [
+            "null", "{userId:'other',sessionStatus:'user'}",
+            "{userId:'member',sessionStatus:'guest'}", "{...props.serverViewerIdentity,impersonating:true}"
+        ] {
+            XCTAssertTrue(try messages(.suno, script: sunoPage(viewer: ref, sessionViewer: sessionViewer)).isEmpty)
+        }
+        let wrongSession = sunoPage(viewer: ref).replacingOccurrences(of: "$@8b", with: "$@8d")
+        XCTAssertTrue(try messages(.suno, script: wrongSession).isEmpty)
+        XCTAssertTrue(try messages(.suno, script: sunoPage(viewer: #""$8b:private""#)).isEmpty)
+        XCTAssertTrue(try messages(.suno, script: sunoPage(viewer: #""$a:0:serverViewerIdentity""#)).isEmpty)
     }
 
     func testSunoRejectsForeignStaleAndSignedOutPageBalances() throws {

@@ -19,6 +19,13 @@ struct MediaServiceObservation: Equatable, Sendable {
             || billing != MediaBilling() || details != MediaCreditDetails()
     }
 
+    // Let separate wallet and subscription requests arrive in either order.
+    // A provider can legitimately omit the allowance or billing information.
+    var backgroundSettleDelay: TimeInterval? {
+        guard creditsRemaining != nil else { return nil }
+        return creditsTotal != nil && billing != MediaBilling() ? 2 : 8
+    }
+
     /// Merge responses from one visit only. A partial response from a later visit
     /// must never make an old balance look fresh.
     mutating func merge(_ other: Self) {

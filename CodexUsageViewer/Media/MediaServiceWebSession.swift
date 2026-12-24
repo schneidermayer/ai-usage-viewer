@@ -165,6 +165,7 @@ final class MediaServiceBackgroundRefresher: NSObject, WKScriptMessageHandler, W
     private var settleTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var timeoutTask: Task<Void, Never>?
+    private var retried = false
     private var finished = false
 
     init(account: MediaServiceAccount) {
@@ -186,15 +187,7 @@ final class MediaServiceBackgroundRefresher: NSObject, WKScriptMessageHandler, W
             self.webView = view
             view.load(URLRequest(url: account.provider.dashboardURL, cachePolicy: .reloadIgnoringLocalCacheData))
 
-            // Some pages finish loading before their account data is available.
-            // Retry an empty dashboard once, within the original time limit.
-            retryTask = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(timeout / 2)) } catch { return }
-                guard let self, !self.finished, let page = self.webView, !page.isLoading,
-                      let host = page.url?.host, self.account.provider.matchesHost(host),
-                      !self.capture.observation.hasUsageData, !self.capture.observation.signedOut else { return }
-                page.load(URLRequest(url: self.account.provider.dashboardURL, cachePolicy: .reloadIgnoringLocalCacheData))
-            }
+            scheduleRetry(after: timeout / 2)
 
             timeoutTask = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
@@ -204,12 +197,14 @@ final class MediaServiceBackgroundRefresher: NSObject, WKScriptMessageHandler, W
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        let previous = capture.observation
         guard !finished, message.webView === webView, capture.receive(message) else { return }
         let observation = capture.observation
-        // Billing, wallet and identity requests can finish in any order. Wait
-        // for the quiet period after the last change, bounded by the timeout.
-        if observation.creditsRemaining != nil, observation.creditsTotal != nil, observation.billing != MediaBilling() {
-            scheduleSettle()
+        guard observation != previous else { return }
+        if let delay = observation.backgroundSettleDelay {
+            scheduleSettle(after: delay)
+        } else if observation.signedOut || isLoginPage {
+            scheduleSettle(after: 8)
         } else {
             settleTask?.cancel()
         }
@@ -221,16 +216,56 @@ final class MediaServiceBackgroundRefresher: NSObject, WKScriptMessageHandler, W
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard !finished, let path = webView.url?.path.lowercased() else { return }
-        if path.contains("login") || path.contains("sign-in") || path.contains("signin") {
-            scheduleSettle()
+        // A saved session may redirect through login before loading the account.
+        if !finished, isLoginPage { scheduleSettle(after: 8) }
+    }
+
+    private var isLoginPage: Bool {
+        guard let path = webView?.url?.path.lowercased() else { return false }
+        return path.contains("login") || path.contains("sign-in") || path.contains("signin")
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        handleLoadFailure()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        self.webView(webView, didFail: navigation, withError: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        handleLoadFailure()
+    }
+
+    private func handleLoadFailure() {
+        guard !finished else { return }
+        if retried || capture.observation.creditsRemaining != nil {
+            complete()
+        } else {
+            scheduleRetry(after: 2)
         }
     }
 
-    private func scheduleSettle() {
+    // Keep a single retry within the original deadline, including failures
+    // before WebKit has a URL and pages that never finish loading.
+    private func scheduleRetry(after delay: TimeInterval) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !self.finished, !self.retried, let page = self.webView,
+                  self.capture.observation.creditsRemaining == nil,
+                  !self.capture.observation.signedOut, !self.isLoginPage else { return }
+            if let host = page.url?.host, !self.account.provider.matchesHost(host) { return }
+            self.retried = true
+            page.load(URLRequest(url: self.account.provider.dashboardURL, cachePolicy: .reloadIgnoringLocalCacheData))
+        }
+    }
+
+    private func scheduleSettle(after delay: TimeInterval) {
         settleTask?.cancel()
         settleTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             self?.complete()
         }
     }
@@ -245,8 +280,7 @@ final class MediaServiceBackgroundRefresher: NSObject, WKScriptMessageHandler, W
         webView?.navigationDelegate = nil
         webView?.configuration.userContentController.removeAllScriptMessageHandlers()
         var result = capture.observation
-        if !result.hasUsageData, let path = webView?.url?.path.lowercased(),
-           path.contains("login") || path.contains("sign-in") || path.contains("signin") {
+        if !result.hasUsageData, isLoginPage {
             result.signedOut = true
         }
         webView = nil
