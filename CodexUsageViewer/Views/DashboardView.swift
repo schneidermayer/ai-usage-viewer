@@ -32,21 +32,23 @@ struct DashboardView: View {
     var body: some View {
         ZStack {
             backdrop
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    topBar
-                    if store.isDemo { previewBanner }
-                    if let error = store.errorMessage {
-                        notice(error, symbol: "exclamationmark.circle", color: .orange)
+            GeometryReader { viewport in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        topBar
+                        if store.isDemo { previewBanner }
+                        if let error = store.errorMessage {
+                            notice(error, symbol: "exclamationmark.circle", color: .orange)
+                        }
+                        accountSection
+                        MediaServicesSection(store: mediaStore, isDemo: store.isDemo)
+                        localNotices
                     }
-                    accountSection
-                    MediaServicesSection(store: mediaStore, isDemo: store.isDemo)
-                    localNotices
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: min(viewport.size.height, 780), alignment: .top)
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
-                .frame(maxWidth: 1_180)
-                .frame(maxWidth: .infinity)
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
         .frame(minWidth: 860, minHeight: 560)
@@ -171,7 +173,7 @@ struct DashboardView: View {
     }
 
     private var accountSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("Widget Accounts")
                     .font(.system(size: 12, weight: .semibold))
@@ -200,7 +202,7 @@ struct DashboardView: View {
                     .accessibilityIdentifier("codexusageviewer.addAccount")
                 }
             }
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
                 ForEach(store.accounts) { account in
                     AccountCard(
                         account: account,
@@ -218,8 +220,6 @@ struct DashboardView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            // Equal card heights; Claude cards with a Fable limit are taller.
-            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -250,13 +250,15 @@ struct DashboardView: View {
                 && !store.accounts.contains(where: { $0.provider == provider && store.isLocalAccount($0) })
         }
         if !unmatched.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(unmatched, id: \.self) { provider in
-                    Label(store.localStatus(for: provider) ?? "Checking local \(provider.displayName)…", systemImage: "desktopcomputer")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityIdentifier(localStatusIdentifier(for: provider))
-                }
+            let notices = ForEach(unmatched, id: \.self) { provider in
+                Label(store.localStatus(for: provider) ?? "Checking local \(provider.displayName)…", systemImage: "desktopcomputer")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(localStatusIdentifier(for: provider))
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { notices }
+                VStack(alignment: .leading, spacing: 4) { notices }
             }
         }
     }
@@ -302,15 +304,13 @@ private struct AccountCard: View {
         TimelineView(.periodic(from: .now, by: 30)) { timeline in
             VStack(alignment: .leading, spacing: 0) {
                 cardHeader
-                accountBadges
-                    .padding(.top, 10)
                 if account.isConnected {
                     connectedContent(now: timeline.date)
                 } else {
                     disconnectedContent
                 }
             }
-            .padding(16)
+            .padding(14)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -329,7 +329,7 @@ private struct AccountCard: View {
     }
 
     private var cardHeader: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .center, spacing: 10) {
             CodexUsageViewerProviderMark(provider: account.provider)
                 .fill(accent)
                 .frame(width: 17, height: 17)
@@ -342,24 +342,24 @@ private struct AccountCard: View {
                 .help(account.provider.displayName)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(account.displayName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .help(account.displayName)
-                    .accessibilityIdentifier("codexusageviewer.name.\(account.id)")
-                if let email = account.email, email != account.displayName {
-                    Text(email)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(account.displayName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .minimumScaleFactor(0.85)
                         .truncationMode(.middle)
-                        .help(email)
-                } else if !account.isConnected {
-                    Text(account.state == .needsSignIn ? "Sign in again" : "Not connected")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .layoutPriority(1)
+                        .help(account.displayName)
+                        .accessibilityIdentifier("codexusageviewer.name.\(account.id)")
+                    if let email = account.email, email != account.displayName {
+                        Text(email)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .truncationMode(.middle)
+                            .help(email)
+                    }
                 }
+                .lineLimit(1)
+                accountBadges
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if account.state != .disconnected || canRemove {
@@ -395,16 +395,20 @@ private struct AccountCard: View {
     }
 
     private var accountBadges: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Text(account.provider.displayName)
                 .font(.system(size: 11, weight: .semibold))
+                .fixedSize()
                 .foregroundStyle(.primary)
                 .accessibilityIdentifier("codexusageviewer.provider.\(account.id)")
             if account.isConnected, let plan = account.subscriptionDisplayName {
                 Text(plan)
                     .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .help(plan)
                     .foregroundStyle(accent)
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(accent.opacity(0.09), in: Capsule())
                     .accessibilityLabel("Subscription plan: \(plan)")
@@ -414,23 +418,23 @@ private struct AccountCard: View {
                 LocalAccountBadge(provider: account.provider)
                     .accessibilityIdentifier("codexusageviewer.loggedIn.\(account.id)")
             }
-            Spacer(minLength: 0)
         }
-        .frame(height: 22, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
     }
 
     private func connectedContent(now: Date) -> some View {
-        VStack(spacing: 0) {
-            if !account.usageWindows.isEmpty || account.fableWindow != nil {
-                VStack(spacing: 8) {
-                    ForEach(Array(account.usageWindows.enumerated()), id: \.offset) { index, window in
-                        usageSummary(window, title: window.label, key: window.windowDurationMins.map(String.init) ?? "window-\(index)", now: now)
+        let count = account.usageWindows.count + (account.fableWindow == nil ? 0 : 1)
+        return VStack(spacing: 0) {
+            if count > 0 {
+                ViewThatFits(in: .horizontal) {
+                    if count > 1 {
+                        HStack(spacing: 8) { quotaPanels(now: now) }
+                            .frame(minWidth: CGFloat(count * 210 + (count - 1) * 8))
                     }
-                    if let fable = account.fableWindow {
-                        usageSummary(fable, title: "Fable", key: "fable", now: now)
-                    }
+                    VStack(spacing: 8) { quotaPanels(now: now) }
                 }
-                .padding(.top, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, 10)
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "chart.bar.xaxis")
@@ -443,11 +447,11 @@ private struct AccountCard: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
-                .frame(maxWidth: .infinity, minHeight: 160)
+                .frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
             }
             AccountResourcesView(account: account, now: now)
-                .padding(.top, 12)
-            Spacer(minLength: 10)
+                .frame(minHeight: 55, alignment: .top)
+                .padding(.vertical, 10)
             HStack(spacing: 4) {
                 if isRefreshing {
                     Image(systemName: "arrow.clockwise")
@@ -468,20 +472,31 @@ private struct AccountCard: View {
         }
     }
 
+    @ViewBuilder
+    private func quotaPanels(now: Date) -> some View {
+        ForEach(Array(account.usageWindows.enumerated()), id: \.offset) { index, window in
+            usageSummary(window, title: window.label, key: window.windowDurationMins.map(String.init) ?? "window-\(index)", now: now)
+        }
+        if let fable = account.fableWindow {
+            usageSummary(fable, title: "Fable", key: "fable", now: now)
+        }
+    }
+
     private func usageSummary(_ window: QuotaWindow, title: String, key: String, now: Date) -> some View {
         let state = account.usage(for: window, at: now)
-        return VStack(alignment: .leading, spacing: 7) {
+        let single = account.usageWindows.count + (account.fableWindow == nil ? 0 : 1) == 1
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: single ? 15 : 12, weight: .semibold))
                     Text(state.window == nil ? "Usage unknown" : "remaining")
-                        .font(.system(size: 9))
+                        .font(.system(size: single ? 12 : 10))
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
                 Text(state.window.map { "\($0.remainingPercent)%" } ?? "—")
-                    .font(.system(size: 26, weight: .medium, design: .rounded))
+                    .font(.system(size: single ? 44 : 28, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(state.window == nil ? Color.secondary : accent)
             }
@@ -489,6 +504,7 @@ private struct AccountCard: View {
             .accessibilityLabel(state.window.map { "\(title), \($0.remainingPercent) percent remaining" }
                                  ?? "\(title) usage unknown. \(state.status ?? "")")
             .accessibilityIdentifier("codexusageviewer.usage.\(key).\(account.id)")
+            .frame(maxHeight: .infinity)
 
             if let current = state.window {
                 resetSummary(current, title: title, key: key, now: now)
@@ -514,7 +530,9 @@ private struct AccountCard: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { QuotaFillBackground(remaining: state.window?.remainingPercent, accent: accent) }
     }
 
@@ -524,8 +542,17 @@ private struct AccountCard: View {
         let countdown = progress?.countdown ?? "Unavailable"
         return VStack(spacing: 4) {
             HStack {
-                Text("Resets in")
-                    .foregroundStyle(.secondary)
+                Group {
+                    if let resetDate {
+                        Text("Resets \(resetDate, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .help(resetDate.formatted(date: .complete, time: .shortened))
+                    } else {
+                        Text("Resets in")
+                    }
+                }
+                .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Text(countdown)
                     .fontWeight(.medium)
@@ -537,12 +564,6 @@ private struct AccountCard: View {
             CodexUsageViewerResetTrack(fractionRemaining: progress?.fractionRemaining, accent: accent,
                                       segments: window.windowDurationMins == 10_080 ? 7 : 5,
                                       height: 4, spacing: 3)
-            if let resetDate {
-                Text(resetDate, format: .dateTime.weekday(.wide).day().month(.wide).hour().minute())
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title) time until reset")
@@ -620,17 +641,20 @@ private struct AccountCard: View {
 struct LocalAccountBadge: View {
     let provider: AccountProvider
     var body: some View {
-        Label("Logged In", systemImage: "desktopcomputer")
-            .font(.system(size: 9, weight: .medium))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .glassEffect(.regular, in: .capsule)
-            .fixedSize()
-            .help("Currently signed in to local \(provider.displayName)")
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Logged In")
-            .accessibilityHint("Currently signed in to local \(provider.displayName)")
+        HStack(spacing: 3) {
+            Image(systemName: "desktopcomputer")
+            Text("Logged In")
+        }
+        .font(.system(size: 9, weight: .medium))
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 3)
+        .glassEffect(.regular, in: .capsule)
+        .fixedSize()
+        .help("Currently signed in to local \(provider.displayName)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Logged In")
+        .accessibilityHint("Currently signed in to local \(provider.displayName)")
     }
 }
 

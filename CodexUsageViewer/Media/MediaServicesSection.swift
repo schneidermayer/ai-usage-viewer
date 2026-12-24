@@ -11,21 +11,24 @@ struct MediaServicesSection: View {
     private var connectedCount: Int { accounts.filter(\.isConnected).count }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("Creative Services")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Text("App only")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(.primary.opacity(0.05), in: Capsule())
-                Text("\(connectedCount)/\(accounts.count)")
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(connectedCount > 0 ? CodexUsageViewerPalette.mint : Color.secondary.opacity(0.5))
+                        .frame(width: 5, height: 5)
+                        .accessibilityHidden(true)
+                    Text(isDemo ? "Sample" : "\(connectedCount)/\(accounts.count) connected")
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+                Text("·  App only")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
-                    .monospacedDigit()
                 Spacer()
                 if !isDemo && accounts.count - connectedCount > 1 {
                     Button("Connect all…", systemImage: "plus") {
@@ -71,7 +74,7 @@ struct MediaServicesSection: View {
                 }
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 12)], spacing: 12) {
+            MediaServiceGrid {
                 ForEach(accounts) { account in
                     MediaServiceCard(
                         account: account,
@@ -114,6 +117,39 @@ struct MediaServicesSection: View {
     }
 }
 
+/// Keep all four services in one row or two balanced rows. Measure the tallest
+/// card so mixed connection states share a baseline without a fixed card height.
+private struct MediaServiceGrid: Layout {
+    private let spacing: CGFloat = 12
+    private let minimumWidth: CGFloat = 192
+
+    private func grid(width: CGFloat, count: Int) -> (columns: Int, rows: Int, cardWidth: CGFloat) {
+        let capacity = width >= 4 * minimumWidth + 3 * spacing ? 4 : (width >= 2 * minimumWidth + spacing ? 2 : 1)
+        let columns = min(capacity, max(1, count))
+        let rows = max(1, (count + columns - 1) / columns)
+        return (columns, rows, (width - CGFloat(columns - 1) * spacing) / CGFloat(columns))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 4 * minimumWidth + 3 * spacing
+        let layout = grid(width: width, count: subviews.count)
+        let cardSize = ProposedViewSize(width: layout.cardWidth, height: nil)
+        let height = subviews.map { $0.sizeThatFits(cardSize).height }.max() ?? 0
+        return CGSize(width: width, height: CGFloat(layout.rows) * (height + spacing) - spacing)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = grid(width: bounds.width, count: subviews.count)
+        let rowHeight = (bounds.height + spacing) / CGFloat(layout.rows) - spacing
+        let cardSize = ProposedViewSize(width: layout.cardWidth, height: rowHeight)
+        for (index, card) in subviews.enumerated() {
+            let x = bounds.minX + CGFloat(index % layout.columns) * (layout.cardWidth + spacing)
+            let y = bounds.minY + CGFloat(index / layout.columns) * (rowHeight + spacing)
+            card.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: cardSize)
+        }
+    }
+}
+
 private struct MediaServiceCard: View {
     let account: MediaServiceAccount
     let isDemo: Bool
@@ -135,7 +171,7 @@ private struct MediaServiceCard: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 header
                 if account.isConnected {
                     connectedBody(now: timeline.date)
@@ -143,8 +179,8 @@ private struct MediaServiceCard: View {
                     disconnectedBody
                 }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 216, alignment: .topLeading)
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 116, maxHeight: .infinity, alignment: .topLeading)
             .background {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(Color(nsColor: .controlBackgroundColor).opacity(colorScheme == .dark ? 0.62 : 0.84))
@@ -161,11 +197,11 @@ private struct MediaServiceCard: View {
     }
 
     private var header: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Image(systemName: account.provider.symbolName)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(accent)
-                .frame(width: 28, height: 28)
+                .frame(width: 26, height: 26)
                 .background(accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .accessibilityHidden(true)
 
@@ -176,7 +212,7 @@ private struct MediaServiceCard: View {
 
             if account.isConnected, let plan = account.plan {
                 Text(plan)
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(accent)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -220,21 +256,22 @@ private struct MediaServiceCard: View {
         let cycle = [billing?.cycle, billing?.status?.rawValue].compactMap { $0 }.joined(separator: " · ")
         let summary = account.creditDetails
         let hasExtras = (summary?.purchased ?? 0) > 0 || (summary?.planRemaining != nil && summary?.planRemaining != account.creditsRemaining)
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(stale ? "—" : account.formattedRemaining ?? "—")
                     .font(.system(size: 24, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(stale || account.creditsRemaining == nil ? Color.secondary : accent)
-                    .lineLimit(1)
                     .minimumScaleFactor(0.75)
                 if let total = account.formattedTotal, !stale, !hasExtras {
                     Text("/ \(total)").fontWeight(.medium).monospacedDigit()
                 }
                 Text(stale ? (isRefreshing ? "Syncing…" : "Refresh needed") : account.creditsUnit ?? "credits")
-                    .lineLimit(1)
             }
             .font(.system(size: 11))
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .allowsTightening(true)
             .foregroundStyle(.secondary)
             .accessibilityElement(children: .combine)
 
@@ -246,13 +283,15 @@ private struct MediaServiceCard: View {
                     } else if let used = account.usedCredits {
                         Text("\(MediaServiceAccount.formatNumber(used)) used")
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                     Text(fraction.formatted(.percent.precision(.fractionLength(0))) + " left")
+                        .fixedSize()
                 }
                 .font(.system(size: 10, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.9)
             } else {
                 Text(stale && isRefreshing ? CodexUsageViewerFormatting.updated(account.updatedAt, now: now)
                      : account.issue ?? (stale ? "Sync to check the balance" : "Allowance unavailable"))
@@ -262,7 +301,7 @@ private struct MediaServiceCard: View {
             }
 
             Spacer(minLength: 0)
-            VStack(spacing: 5) {
+            VStack(spacing: 4) {
                 line("Billing", value: cycle.isEmpty ? "Not reported" : cycle)
                 dateLine(account.billingEvent.label, date: account.billingEvent.date, now: now)
                 dateLine(account.resetLabel, date: summary?.resetsAt, now: now, fallback: account.resetFallback)
@@ -284,12 +323,13 @@ private struct MediaServiceCard: View {
                 Spacer(minLength: 0)
                 Button("Details") { showingDetails = true }
                     .buttonStyle(.borderless)
+                    .fixedSize()
                     .accessibilityLabel("\(account.provider.displayName) usage details")
                     .popover(isPresented: $showingDetails) {
                         MediaUsageDetails(account: account, now: now)
                     }
             }
-            .font(.system(size: 10))
+            .font(.system(size: 10.5))
             .help([account.accountLabel, account.issue, CodexUsageViewerFormatting.updated(account.updatedAt, now: now)]
                 .compactMap { $0 }.joined(separator: " · "))
         }

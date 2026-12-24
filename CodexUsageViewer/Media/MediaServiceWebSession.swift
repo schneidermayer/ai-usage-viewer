@@ -172,12 +172,15 @@ final class MediaServiceBackgroundRefresher: NSObject, WKScriptMessageHandler, W
         capture = MediaServiceCapture(provider: account.provider)
     }
 
-    func fetch(timeout: TimeInterval = 25) async -> MediaServiceObservation {
+    func fetch(timeout: TimeInterval = 45) async -> MediaServiceObservation {
         await withCheckedContinuation { cont in
             self.continuation = cont
             let proxy = WeakScriptHandler()
             proxy.target = self
             let config = MediaServiceWebConfig.makeConfiguration(for: account, handler: proxy)
+            // These views are never attached to a window. Keep billing requests
+            // and their JavaScript callbacks running after the initial page load.
+            config.preferences.inactiveSchedulingPolicy = .none
             let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1150, height: 800), configuration: config)
             view.navigationDelegate = self
             self.webView = view
@@ -194,7 +197,7 @@ final class MediaServiceBackgroundRefresher: NSObject, WKScriptMessageHandler, W
             }
 
             timeoutTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
+                do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
                 self?.complete()
             }
         }
