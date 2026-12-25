@@ -234,6 +234,26 @@ final class CodexStoreTests: XCTestCase {
         XCTAssertEqual(harness.store.accounts[1].updatedAt, harness.now)
     }
 
+    func testFailedClaudeRenewalKeepsTheAccountAndRetries() async {
+        let harness = Harness(startsPolling: true)
+        defer { harness.finish() }
+        let gate = Deferred<Void>()
+        harness.nextPoll = gate
+        harness.store.accounts[1] = AccountSnapshot(id: "account-2", name: "Claude", state: .connected, provider: .claude)
+        harness.claudeWorker.identity = CodexIdentity(email: "claude@fixture.test", planType: "pro", type: "claude")
+        await eventually { harness.delays.count == 1 }
+        let usage = harness.store.accounts[1].buckets
+        XCTAssertFalse(usage.isEmpty)
+        harness.claudeWorker.accountHandler = { throw ClaudeConnectionError.renewalFailed }
+        harness.now.addTimeInterval(180)
+        gate.succeed(())
+        await eventually { harness.delays.count == 2 }
+        XCTAssertEqual(harness.delays, [180, 30])
+        XCTAssertEqual(harness.store.accounts[1].state, .connected)
+        XCTAssertEqual(harness.store.accounts[1].buckets, usage)
+        XCTAssertNotNil(harness.store.accounts[1].issue)
+    }
+
     func testSignInRequiredOrRateLimitedDoesNotTriggerEarlyRetry() async {
         let harness = Harness(startsPolling: true)
         defer { harness.finish() }

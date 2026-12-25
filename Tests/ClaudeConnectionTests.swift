@@ -28,6 +28,8 @@ final class ClaudeConnectionTests: XCTestCase {
         folder = os.path.join(os.path.dirname(__file__), 'local') if local else os.environ['CLAUDE_CONFIG_DIR']
         assert os.getcwd() == os.path.realpath(folder)
         assert 'ANTHROPIC_API_KEY' not in os.environ
+        if not local:
+            open(os.path.join(folder, 'commands'), 'a').write(' '.join(sys.argv[1:]) + '\\n')
         if local:
             assert 'CLAUDE_CONFIG_DIR' not in os.environ
             assert sys.argv[1:] == ['auth', 'status', '--json']
@@ -41,6 +43,15 @@ final class ClaudeConnectionTests: XCTestCase {
         elif sys.argv[1:3] == ['auth', 'login']:
             if os.environ.get('CLAUDE_CODE_OAUTH_REFRESH_TOKEN'):
                 assert os.environ['CLAUDE_CODE_OAUTH_SCOPES'] == 'user:profile'
+                # Without this the real CLI spends the stored single-use token a second time.
+                assert os.environ['CLAUDE_CODE_OAUTH_TOKEN'] == 'expiring-fixture'
+                if mode == 'renew-offline':
+                    sys.exit("Couldn't log in: timeout of 30000ms exceeded")
+                if mode == 'renew-refused':
+                    sys.exit("Couldn't log in: Request failed with status code 400")
+                if mode == 'renew-slow':
+                    open(os.path.join(folder, 'renewing'), 'w').write('yes')
+                    time.sleep(0.6)
                 open(os.path.join(folder, 'renewed'), 'w').write('yes')
                 print('Login successful.', flush=True)
             else:
@@ -66,7 +77,7 @@ final class ClaudeConnectionTests: XCTestCase {
                 else:
                     time.sleep(0.15)
         elif sys.argv[1:] == ['--version']:
-            print('2.1.400 (Claude Code)', flush=True)
+            print('2.1.200 (Claude Code)' if mode == 'old-cli' else '2.1.400 (Claude Code)', flush=True)
         elif sys.argv[1:3] == ['auth', 'logout']:
             open(os.path.join(folder, 'logout'), 'w').write('yes')
         """
@@ -541,7 +552,7 @@ final class ClaudeConnectionTests: XCTestCase {
         var loads = 0
         let connection = fixture.connection(load: { _ in
             loads += 1
-            return ClaudeOAuthCredential(accessToken: loads == 1 ? "expired-fixture" : "renewed-fixture",
+            return ClaudeOAuthCredential(accessToken: loads == 1 ? "expiring-fixture" : "renewed-fixture",
                                          refreshToken: "refresh-fixture", expiresAt: .now.addingTimeInterval(loads == 1 ? -30 : 600), scopes: ["user:profile"])
         }, fetch: { request in
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer renewed-fixture")
@@ -552,6 +563,104 @@ final class ClaudeConnectionTests: XCTestCase {
         XCTAssertEqual(loads, 2)
         XCTAssertNil(limits.rateLimits.secondary)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("account-1/renewed").path))
+    }
+
+    /// Until the fixture CLI has renewed, storage holds a login with `remaining` seconds left.
+    private func renewing(_ fixture: Fixture, remaining: TimeInterval) -> ClaudeConnection {
+        fixture.connection(load: { directory in
+            let renewed = FileManager.default.fileExists(atPath: directory.appendingPathComponent("renewed").path)
+            return ClaudeOAuthCredential(accessToken: renewed ? "renewed-fixture" : "expiring-fixture", refreshToken: "refresh-fixture",
+                                         expiresAt: .now.addingTimeInterval(renewed ? 28_800 : remaining), scopes: ["user:profile"])
+        })
+    }
+
+    private func commands(_ fixture: Fixture) -> [String] {
+        let text = try? String(contentsOf: fixture.root.appendingPathComponent("account-1/commands"), encoding: .utf8)
+        return (text ?? "").split(separator: "\n").map(String.init)
+    }
+
+    func testRenewsBeforeStatusCanSpendTheSingleUseToken() async throws {
+        for remaining in [20 * 60, 100, -3_600] as [TimeInterval] {
+            let fixture = try fixture()
+            defer { fixture.remove() }
+            let connection = renewing(fixture, remaining: remaining)
+            defer { connection.stop() }
+            let identity = try await connection.account()
+            XCTAssertEqual(identity?.email, "claude@example.com")
+            XCTAssertEqual(commands(fixture), ["--version", "auth login --claudeai", "auth status --json"])
+        }
+        let fresh = try fixture()
+        defer { fresh.remove() }
+        let connection = renewing(fresh, remaining: 3_600)
+        defer { connection.stop() }
+        _ = try await connection.account()
+        XCTAssertEqual(commands(fresh), ["auth status --json"])
+    }
+
+    func testFailedEarlyRenewalKeepsUsingTheCurrentToken() async throws {
+        for mode in ["renew-offline", "renew-refused"] {
+            let fixture = try fixture(mode: mode)
+            defer { fixture.remove() }
+            let connection = renewing(fixture, remaining: 20 * 60)
+            defer { connection.stop() }
+            let identity = try await connection.account()
+            XCTAssertEqual(identity?.email, "claude@example.com")
+        }
+    }
+
+    func testOnlyARefusedOrClearedLoginRequiresSignIn() async throws {
+        for (mode, expected) in [("renew-offline", ClaudeConnectionError.renewalFailed), ("renew-refused", .signInRequired), ("old-cli", .outdatedCLI)] {
+            let fixture = try fixture(mode: mode)
+            defer { fixture.remove() }
+            let connection = renewing(fixture, remaining: 100)
+            defer { connection.stop() }
+            do { _ = try await connection.account(); XCTFail("Expected \(expected)") }
+            catch { XCTAssertEqual(error as? ClaudeConnectionError, expected) }
+            // `auth status` would start a renewal of its own here.
+            XCTAssertFalse(commands(fixture).contains("auth status --json"))
+        }
+        let fixture = try fixture(mode: "renew-offline")
+        defer { fixture.remove() }
+        var loads = 0
+        let connection = fixture.connection(load: { _ in
+            loads += 1
+            return loads > 1 ? nil : ClaudeOAuthCredential(accessToken: "expiring-fixture", refreshToken: "refresh-fixture",
+                                                           expiresAt: .now.addingTimeInterval(-1), scopes: ["user:profile"])
+        })
+        defer { connection.stop() }
+        do { _ = try await connection.account(); XCTFail("Expected sign-in required") }
+        catch { XCTAssertEqual(error as? ClaudeConnectionError, .signInRequired) }
+    }
+
+    func testStoppingOrCancelingLetsARenewalFinish() async throws {
+        let fixture = try fixture(mode: "renew-slow")
+        defer { fixture.remove() }
+        let connection = renewing(fixture, remaining: 100)
+        let pending = Task { try await connection.account() }
+        let folder = fixture.root.appendingPathComponent("account-1")
+        let deadline = Date().addingTimeInterval(10)
+        while !FileManager.default.fileExists(atPath: folder.appendingPathComponent("renewing").path), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        connection.stop()
+        pending.cancel()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("renewed").path))
+        await ClaudeConnection.finishCommands(within: .seconds(10))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("renewed").path))
+        do { _ = try await pending.value; XCTFail("Expected a stopped connection") } catch {}
+        XCTAssertFalse(commands(fixture).contains("auth status --json"))
+    }
+
+    func testSleepPausesRenewalWithoutSigningOut() async throws {
+        let fixture = try fixture()
+        defer { fixture.remove() }
+        ClaudeConnection.pausesRenewal = true
+        defer { ClaudeConnection.pausesRenewal = false }
+        let connection = renewing(fixture, remaining: -1)
+        defer { connection.stop() }
+        do { _ = try await connection.account(); XCTFail("Expected a paused renewal") }
+        catch { XCTAssertEqual(error as? ClaudeConnectionError, .renewalFailed) }
+        XCTAssertEqual(commands(fixture), [])
     }
 
     func testServerFailureCannotSurfacePrivateResponse() async throws {

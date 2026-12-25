@@ -558,7 +558,8 @@ final class CodexUsageViewerStore: ObservableObject {
     private static func canRetry(_ error: Error) -> Bool {
         switch error {
         case CodexConnectionError.timedOut, CodexConnectionError.requestFailed(-32603),
-             ClaudeConnectionError.timedOut, ClaudeConnectionError.network, GeminiConnectionError.timedOut:
+             ClaudeConnectionError.timedOut, ClaudeConnectionError.network, ClaudeConnectionError.renewalFailed,
+             GeminiConnectionError.timedOut:
             return true
         case ClaudeConnectionError.http(let status): return (500...599).contains(status)
         default: return false

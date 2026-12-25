@@ -24,6 +24,16 @@ final class ClaudeConnection: CodexAccountConnection {
     private var generation = UUID()
     private var userAgent: String?
 
+    /// Refresh tokens work once. Within about five minutes of expiry any CLI command, even `auth status`, may
+    /// spend the stored one and exit before saving its replacement. Renew earlier so that never comes up.
+    private static let renewalLead: TimeInterval = 30 * 60
+    private static let cliRenewalWindow: TimeInterval = 6 * 60
+    /// The CLI gives the sign-in server 30 seconds. Leave it time to start, and to save the answer.
+    private static let renewalTimeout: TimeInterval = 120
+    private static var unfinishedCommands = 0
+    /// Set while the Mac sleeps: a brief dark wake can end between spending a token and saving the next one.
+    static var pausesRenewal = false
+
     nonisolated static var accountRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/CodexUsageViewer/ClaudeAccounts", isDirectory: true)
@@ -56,7 +66,7 @@ final class ClaudeConnection: CodexAccountConnection {
 
     /// Ask the CLI for its default identity; never read or renew its credentials ourselves.
     static func readLocalIdentity(executableURL: URL, configDirectory: URL? = nil,
-                                  requestTimeout: TimeInterval = 10) async throws -> CodexIdentity? {
+                                  requestTimeout: TimeInterval = 45) async throws -> CodexIdentity? {
         let directory = configDirectory ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude", isDirectory: true)
         var isDirectory: ObjCBool = false
@@ -64,12 +74,23 @@ final class ClaudeConnection: CodexAccountConnection {
         let connection = ClaudeConnection(localIdentityExecutable: executableURL, configDirectory: directory,
                                           requestTimeout: requestTimeout)
         defer { connection.stop() }
-        return try await connection.account()
+        return try await connection.status()
     }
 
     func account() async throws -> CodexIdentity? {
+        let attempt = generation
+        if localConfigDirectory == nil { try await renewIfNeeded() }
+        try ensureCurrent(attempt)
+        return try await status()
+    }
+
+    private func status() async throws -> CodexIdentity? {
         let directory = try localConfigDirectory ?? prepareDirectory()
-        let result = try await run(["auth", "status", "--json"])
+        let arguments = ["auth", "status", "--json"]
+        // The default login can be due for renewal at any time, and only the CLI may renew it. Let it finish.
+        let result = localConfigDirectory == nil
+            ? try await run(arguments)
+            : try await runToCompletion(arguments, timeout: requestTimeout)
         return try Self.identity(from: result.data, expectedDirectory: directory, exitCode: result.status)
     }
 
@@ -107,8 +128,7 @@ final class ClaudeConnection: CodexAccountConnection {
         }
         if userAgent == nil {
             // The usage endpoint reports earned resets only to Claude Code's client identity.
-            let output = try await run(["--version"]).data
-            let version = String(decoding: output, as: UTF8.self).split(separator: " ").first.map(String.init) ?? ""
+            let version = try await cliVersion()
             userAgent = "claude-cli/\(version.range(of: #"\A[0-9A-Za-z.+-]{1,40}\z"#, options: .regularExpression) == nil ? "unknown" : version) (external, cli)"
         }
         try ensureCurrent(attempt)
@@ -134,25 +154,54 @@ final class ClaudeConnection: CodexAccountConnection {
         return limits
     }
 
+    private func cliVersion() async throws -> String {
+        let output = try await run(["--version"]).data
+        return String(decoding: output, as: UTF8.self).split(separator: " ").first.map(String.init) ?? ""
+    }
+
+    private func renewIfNeeded() async throws {
+        let directory = try prepareDirectory()
+        guard let credential = try await credential(in: directory) else { return }
+        func remaining() -> TimeInterval { credential.expiresAt?.timeIntervalSinceNow ?? 0 }
+        guard remaining() <= Self.renewalLead else { return }
+        do { _ = try await renew(credential, directory: directory) }
+        catch {
+            // The current token still works, and later passes try again before the CLI would step in.
+            guard !(error is CancellationError), remaining() > Self.cliRenewalWindow else { throw error }
+        }
+    }
+
     private func renew(_ credential: ClaudeOAuthCredential, directory: URL) async throws -> ClaudeOAuthCredential {
         guard let refreshToken = credential.refreshToken, !refreshToken.isEmpty, !credential.scopes.isEmpty else {
             throw ClaudeConnectionError.signInRequired
         }
+        guard !Self.pausesRenewal else { throw ClaudeConnectionError.renewalFailed }
+        // Older versions ignore the account directory and would save over the default login.
+        guard try await cliVersion().compare("2.1.268", options: .numeric) != .orderedAscending else {
+            throw ClaudeConnectionError.outdatedCLI
+        }
         // A CLI-supported refresh never opens a browser. Secrets remain in child memory, never argv or logs.
-        let result = try await run(["auth", "login", "--claudeai"], extraEnvironment: [
+        let result = try await runToCompletion(["auth", "login", "--claudeai"], extraEnvironment: [
             "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": refreshToken,
-            "CLAUDE_CODE_OAUTH_SCOPES": credential.scopes.joined(separator: " ")
-        ])
-        guard result.status == 0, let renewed = try await self.credential(in: directory),
-              let expiry = renewed.expiresAt, expiry > Date() else { throw ClaudeConnectionError.signInRequired }
-        return renewed
+            "CLAUDE_CODE_OAUTH_SCOPES": credential.scopes.joined(separator: " "),
+            // Without an access token the CLI also renews the stored login as it starts, sending this
+            // single-use refresh token twice. The loser of that race can clear the login.
+            "CLAUDE_CODE_OAUTH_TOKEN": credential.accessToken
+        ], timeout: Self.renewalTimeout, combineStdErr: true)
+        // The CLI clears a login that has ended. Judge the outcome by what it stored, not only by its exit code.
+        guard let stored = try await self.credential(in: directory) else { throw ClaudeConnectionError.signInRequired }
+        if stored.accessToken != credential.accessToken, let expiry = stored.expiresAt, expiry > Date() { return stored }
+        // Only a refusal by the sign-in server ends the login. Offline and slow servers are worth another try.
+        let refused = String(decoding: result.data, as: UTF8.self)
+            .range(of: #"status code 40[01]\b|invalid_grant"#, options: .regularExpression) != nil
+        throw refused ? ClaudeConnectionError.signInRequired : ClaudeConnectionError.renewalFailed
     }
 
     func beginLogin() async throws -> CodexLogin {
         guard localConfigDirectory == nil else { throw ClaudeConnectionError.readOnly }
         guard loginProcess == nil else { throw ClaudeConnectionError.loginInProgress }
         // Verify directory isolation before allowing the CLI to write any credentials.
-        _ = try await account()
+        _ = try await status()
         // Claude Code 2.1.330+ shortens sign-in URLs by default, hiding the state needed to validate pasted codes.
         let process = try start(["auth", "login", "--claudeai"], extraEnvironment: ["CLAUDE_CODE_FULL_SIGN_IN_LINK": "1"])
         loginProcess = process
@@ -229,7 +278,7 @@ final class ClaudeConnection: CodexAccountConnection {
         guard localConfigDirectory == nil else { throw ClaudeConnectionError.readOnly }
         if let loginID { await cancelLogin(loginID: loginID) }
         // Directory validation is also enforced before logout, so default credentials cannot be changed.
-        _ = try await account()
+        _ = try await status()
         let result = try await run(["auth", "logout"])
         guard result.status == 0 else { throw ClaudeConnectionError.logoutFailed }
     }
@@ -252,7 +301,8 @@ final class ClaudeConnection: CodexAccountConnection {
         try ProcessSupport.prepareAccountDirectory(in: accountRoot, accountID: accountID, error: ClaudeConnectionError.invalidAccount)
     }
 
-    private func start(_ arguments: [String], executable: URL? = nil, extraEnvironment: [String: String] = [:]) throws -> ManagedProcess {
+    private func start(_ arguments: [String], executable: URL? = nil, extraEnvironment: [String: String] = [:],
+                       combineStdErr: Bool = false) throws -> ManagedProcess {
         if localConfigDirectory != nil {
             guard arguments == ["auth", "status", "--json"], executable == nil, extraEnvironment.isEmpty else {
                 throw ClaudeConnectionError.readOnly
@@ -268,6 +318,7 @@ final class ClaudeConnection: CodexAccountConnection {
             arguments: arguments,
             directory: directory,
             environment: environment,
+            combineStdErr: combineStdErr,
             unavailableError: ClaudeConnectionError.unavailable
         )
         processes[captured.id] = captured
@@ -278,6 +329,32 @@ final class ClaudeConnection: CodexAccountConnection {
         let process = try start(arguments, executable: executable, extraEnvironment: extraEnvironment)
         defer { cleanup(process) }
         return try await process.waitForExit(timeout: requestTimeout, errors: ClaudeConnectionError.self)
+    }
+
+    /// Ending a renewal after the server has replaced the token, but before the CLI has saved it, signs the
+    /// account out. Neither cancellation nor `stop()` reaches these commands; only their own timeout does.
+    private func runToCompletion(_ arguments: [String], extraEnvironment: [String: String] = [:], timeout: TimeInterval,
+                                 combineStdErr: Bool = false) async throws -> (data: Data, status: Int32) {
+        let process = try start(arguments, extraEnvironment: extraEnvironment, combineStdErr: combineStdErr)
+        processes.removeValue(forKey: process.id)
+        Self.unfinishedCommands += 1
+        let activity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "Finishing a Claude sign-in check")
+        return try await Task {
+            defer {
+                process.close()
+                ProcessInfo.processInfo.endActivity(activity)
+                Self.unfinishedCommands -= 1
+            }
+            return try await process.waitForExit(timeout: timeout, errors: ClaudeConnectionError.self)
+        }.value
+    }
+
+    /// The helper's children end with it, so let a renewal save its result before exiting.
+    static func finishCommands(within limit: Duration) async {
+        let deadline = ContinuousClock.now.advanced(by: limit)
+        while unfinishedCommands > 0, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     private func cleanup(_ process: ManagedProcess) {
@@ -565,7 +642,7 @@ enum ClaudeUsageParser {
 }
 
 enum ClaudeConnectionError: LocalizedError, Equatable, ManagedProcessError {
-    case invalidAccount, unavailable, outdatedCLI, invalidResponse, subscriptionRequired, signInRequired
+    case invalidAccount, unavailable, outdatedCLI, invalidResponse, subscriptionRequired, signInRequired, renewalFailed
     case keychainUnavailable, network, stopped, timedOut, loginInProgress, loginFailed, logoutFailed
     case invalidLoginCode, loginCodeMismatch, loginCodeAlreadySubmitted, readOnly
     case http(Int)
@@ -578,6 +655,7 @@ enum ClaudeConnectionError: LocalizedError, Equatable, ManagedProcessError {
         case .invalidResponse: return "Claude returned an unreadable response. Try refreshing."
         case .subscriptionRequired: return "Sign in with a Claude subscription account to read usage limits."
         case .signInRequired: return "Claude sign-in has expired or is unavailable."
+        case .renewalFailed: return "Claude sign-in couldn’t be renewed yet. The app will keep trying."
         case .keychainUnavailable: return "Claude credentials are unavailable. Unlock your login Keychain and refresh."
         case .network: return "Claude usage could not be reached. Check your connection and refresh."
         case .stopped: return "The Claude connection closed. Try refreshing."

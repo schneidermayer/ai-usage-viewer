@@ -71,22 +71,43 @@ enum CodexUsageViewerHelperMain {
         listener.delegate = delegate
         listener.resume()
 
-        let wake = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in store.requestRefresh() }
+        let workspace = NSWorkspace.shared.notificationCenter
+        let wake = workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                ClaudeConnection.pausesRenewal = false
+                store.requestRefresh()
+            }
+        }
+        // Timers also run in dark wakes, which post no wake notification and can end within seconds.
+        let sleep = workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ClaudeConnection.pausesRenewal = true }
+        }
+        let screens = workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ClaudeConnection.pausesRenewal = false }
         }
         // launchd sends SIGTERM on unregister/update; stop all app-owned workers first.
+        var stopping = false
         let signals = [SIGTERM, SIGINT].map { number in
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler {
-                MainActor.assumeIsolated { store.shutdown(); widgetReloader.shutdown() }
-                listener.invalidate()
-                exit(EXIT_SUCCESS)
+                MainActor.assumeIsolated {
+                    guard !stopping else { return }
+                    stopping = true
+                    store.shutdown()
+                    widgetReloader.shutdown()
+                    listener.invalidate()
+                    Task {
+                        // launchd allows 20 seconds before it kills the helper and its children.
+                        await ClaudeConnection.finishCommands(within: .seconds(15))
+                        exit(EXIT_SUCCESS)
+                    }
+                }
             }
             source.resume()
             return source
         }
-        withExtendedLifetime((delegate, service, wake, signals, widgetReloader)) { RunLoop.main.run() }
+        withExtendedLifetime((delegate, service, wake, sleep, screens, signals, widgetReloader)) { RunLoop.main.run() }
     }
 }
 
