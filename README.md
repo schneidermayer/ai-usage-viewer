@@ -106,3 +106,7 @@ Claude sign-in and identity use Claude Code’s [authentication commands and iso
 Gemini sign-in, quota usage, and AI credits use Antigravity CLI (`agy`) via its [ACP server](https://antigravity.google/docs/ide/extensions/acp) and [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage) inside each account’s isolated `HOME`. The plan is read hourly because each read saves an empty session there; earlier ones are deleted with `agy conversations clean`. Local Gemini detection uses only read-only ACP `initialize` + `session/list`, without reading Keychain values or calling `session/new` or `logout`.
 
 The app keeps its original bundle identifiers and storage paths so existing Codex sign-ins, preferences, and desktop widgets survive the rename. Legacy three-account configurations are preserved; new installations start with one account.
+
+## License
+
+[MIT](LICENSE). Claude, Codex, Gemini and the other service names and logos belong to their owners.

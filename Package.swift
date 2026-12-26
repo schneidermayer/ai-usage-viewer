@@ -14,7 +14,7 @@ let package = Package(
                 "CodexUsageViewer/Media/MediaServiceStore.swift", "CodexUsageViewer/Media/MediaServiceSignInSheet.swift",
                 "CodexUsageViewer/Media/MediaServicesSection.swift", "CodexUsageViewer/Media/MediaServiceWebSession.swift",
                 "CodexUsageViewer/CodexUsageViewerApp.swift", "CodexUsageViewerHelper", "CodexUsageViewerWidget",
-                "Config", "Tests", "scripts", "AGENTS.md"
+                "Config", "Tests", "scripts", "AGENTS.md", "LICENSE"
             ],
             sources: [
                 "Shared/UsageModels.swift", "Shared/WeeklyUsage.swift", "Shared/CodexUsageViewerVersion.swift",
